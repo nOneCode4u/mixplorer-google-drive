@@ -1,6 +1,6 @@
-# 📁 MiXplorer · Google Drive Mirror
+# 📁 MiXplorer · Official Website & Google Drive Mirror
 
-> Automated daily mirror of **[MiXplorer](https://mixplorer.com/)** file manager and all official add-ons by [H. Parsa](https://xdaforums.com/m/hootan-parsa.3515296/), sourced directly from the developer's official Google Drive.
+> Automated daily mirror of **[MiXplorer](https://mixplorer.com/)** (stable & beta) from the developer's official website and all official add-ons by [H. Parsa](https://xdaforums.com/m/hootan-parsa.3515296/) from the developer's official Google Drive.
 
 [![Daily Update](https://img.shields.io/github/actions/workflow/status/nOneCode4u/mixplorer-google-drive/daily_update.yml?style=for-the-badge&label=Daily%20Update&logo=githubactions&logoColor=white)](https://github.com/nOneCode4u/mixplorer-google-drive/actions) [![Latest Release](https://img.shields.io/github/v/release/nOneCode4u/mixplorer-google-drive?style=for-the-badge&logo=github&color=0969da&label=Latest)](https://github.com/nOneCode4u/mixplorer-google-drive/releases/latest) [![Total Downloads](https://img.shields.io/github/downloads/nOneCode4u/mixplorer-google-drive/total?style=for-the-badge&logo=android&logoColor=white&color=3DDC84)](https://github.com/nOneCode4u/mixplorer-google-drive/releases) [![License](https://img.shields.io/badge/License-Unlicense-blue?style=for-the-badge)](LICENSE) [![Support Me](https://img.shields.io/badge/Support%20Me-Ko--fi-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/none123)
 
@@ -8,7 +8,7 @@
 
 ## ⚡ Quick Overview
 
-[![Source](https://img.shields.io/badge/Source-Google%20Drive-4285F4?style=for-the-badge&logo=googledrive&logoColor=white)](https://drive.google.com/drive/folders/1BfeK39boriHy-9q76eXLLqbCwfV17-Gv) [![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://www.android.com/) [![Automation](https://img.shields.io/badge/Automation-GitHub%20Actions-2088FF?style=for-the-badge&logo=githubactions&logoColor=white)](https://github.com/nOneCode4u/mixplorer-google-drive/actions) [![Type](https://img.shields.io/badge/Type-Unofficial%20Mirror-orange?style=for-the-badge)](https://github.com/nOneCode4u) [![Ads](https://img.shields.io/badge/Ads-None-success?style=for-the-badge&logo=adblock)](https://mixplorer.com/)
+[![MiXplorer Source](https://img.shields.io/badge/MiXplorer-mixplorer.com-10B981?style=for-the-badge&logo=googlechrome&logoColor=white)](https://mixplorer.com/#download) [![Add-ons Source](https://img.shields.io/badge/Add--ons-Google%20Drive-4285F4?style=for-the-badge&logo=googledrive&logoColor=white)](https://drive.google.com/drive/folders/1BfeK39boriHy-9q76eXLLqbCwfV17-Gv) [![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://www.android.com/) [![Automation](https://img.shields.io/badge/Automation-GitHub%20Actions-2088FF?style=for-the-badge&logo=githubactions&logoColor=white)](https://github.com/nOneCode4u/mixplorer-google-drive/actions) [![Type](https://img.shields.io/badge/Type-Unofficial%20Mirror-orange?style=for-the-badge)](https://github.com/nOneCode4u) [![Ads](https://img.shields.io/badge/Ads-None-success?style=for-the-badge&logo=adblock)](https://mixplorer.com/)
 
 ---
 
@@ -71,14 +71,14 @@ All APKs hosted in this mirror are 100% original, unmodified official release bi
 
 [![Python](https://img.shields.io/badge/Automation-Python-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 
-MiXplorer and its add-ons are primarily distributed via an [XDA forum thread](https://xdaforums.com/t/app-2-3-mixplorer-v6-x-released-fully-featured-file-manager.1523691/) and a Google Drive folder. While the software is top-tier, its manual distribution model poses several challenges:
+MiXplorer is distributed via the [official MiXplorer website](https://mixplorer.com/#download) and [XDA forum thread](https://xdaforums.com/t/app-2-3-mixplorer-v6-x-released-fully-featured-file-manager.1523691/), while its official add-ons remain hosted in the developer's Google Drive folder. While the software is top-tier, its manual distribution model poses several challenges:
 
-- **Manual Overhead**: Requires checking XDA or Drive repeatedly for updates.
+- **Manual Overhead**: Requires checking the official website, XDA, or Drive repeatedly for updates.
 - **In-App Updater Storage Waste**: MiXplorer's native updater leaves leftover downloaded APK files in internal storage.
 - **Missing Single Index**: No unified hub exists displaying all add-ons and architecture variants side-by-side.
-- **Obtainium Support**: Package managers like Obtainium cannot track raw XDA forum posts natively.
+- **Obtainium Support**: Package managers like Obtainium cannot track raw XDA forum posts or dynamic website downloads natively.
 
-This repository automates the entire process: a GitHub Action runs daily to inspect the developer's Google Drive, downloads new APK releases, extracts version metadata, and publishes structured GitHub Releases automatically.
+This repository automates the entire process: a GitHub Action runs daily to check `mixplorer.com` for MiXplorer (stable & beta, all architectures) and the developer's Google Drive for the official add-ons, downloads new APK releases, extracts version metadata, and publishes structured GitHub Releases automatically.
 
 ---
 
@@ -95,9 +95,9 @@ This repository automates the entire process: a GitHub Action runs daily to insp
 
 All credit for designing, developing, and maintaining these applications goes entirely to **H. Parsa (Hootan Parsa)**.
 
-- 🌐 **Official Website:** [mixplorer.com](https://mixplorer.com/)
+- 🌐 **Official Website (MiXplorer source):** [mixplorer.com](https://mixplorer.com/#download)
 - 💬 **XDA Community Thread:** [MiXplorer on XDA Forums](https://xdaforums.com/t/app-2-3-mixplorer-v6-x-released-fully-featured-file-manager.1523691/)
-- 📂 **Google Drive Source:** [H. Parsa's Public Drive Folder](https://drive.google.com/drive/folders/1BfeK39boriHy-9q76eXLLqbCwfV17-Gv)
+- 📂 **Google Drive Source (Add-ons):** [H. Parsa's Public Drive Folder](https://drive.google.com/drive/folders/1BfeK39boriHy-9q76eXLLqbCwfV17-Gv)
 - 👤 **Developer XDA Profile:** [Hootan Parsa](https://xdaforums.com/m/hootan-parsa.3515296/)
 
 ---

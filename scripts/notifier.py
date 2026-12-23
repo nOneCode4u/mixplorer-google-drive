@@ -40,25 +40,55 @@ belonging to **{app_name}**:
             labels=["automated", "needs-attention", "extraction-failure"],
         )
 
-    def download_failure(self, filenames: list[str], app_name: str) -> None:
-        names_md = "\n".join(f"- `{n}`" for n in filenames)
+    def download_failure(
+        self,
+        filenames: list[str],
+        app_name: str,
+        source: str = "Google Drive",
+        reasons: dict[str, str] | None = None,
+        paused: bool = True,
+    ) -> None:
+        if reasons:
+            names_md = "\n".join(f"- `{n}` — {reasons.get(n, 'unknown error')}" for n in filenames)
+        else:
+            names_md = "\n".join(f"- `{n}`" for n in filenames)
+        resume_step = (
+            "Set **`STATE.md`** → `Resumed` to trigger a retry on the next run."
+            if paused
+            else "The pipeline was **not** paused so other sources can continue running; the next scheduled run will retry automatically."
+        )
+        if source == "mixplorer.com":
+            causes = """\
+- `mixplorer.com` is temporarily unreachable or changed its download endpoint.
+- The derived multi-architecture filename or CRC32 hash check returned HTTP 404.
+- Downloaded file failed APK/ZIP/checksum validation (e.g., redirect trap or mismatch).
+- Temporary network issue on the runner."""
+            fixes = f"""\
+1. Verify `https://mixplorer.com/latest/index.json` and `https://mixplorer.com/beta/` are accessible.
+2. Confirm the failing APK filenames exist on the official site.
+3. {resume_step}"""
+        else:
+            causes = """\
+- The Google Drive folder permissions changed.
+- `GDRIVE_API_KEY` secret is expired or invalid.
+- Temporary network issue on the runner."""
+            fixes = f"""\
+1. Verify the Drive folder is still publicly accessible.
+2. Check the `GDRIVE_API_KEY` secret under **Settings → Secrets → Actions**.
+3. {resume_step}"""
+
         body = f"""\
 ## ⚠️ Action Required — APK download failed
 
-The following file(s) from **{app_name}** could not be downloaded from Google Drive \
-after 3 attempts:
+The following file(s) from **{app_name}** could not be downloaded from {source}:
 
 {names_md}
 
 ### Possible causes
-- The Google Drive folder permissions changed.
-- `GDRIVE_API_KEY` secret is expired or invalid.
-- Temporary network issue on the runner.
+{causes}
 
 ### How to fix
-1. Verify the Drive folder is still publicly accessible.
-2. Check the `GDRIVE_API_KEY` secret under **Settings → Secrets → Actions**.
-3. Set **`STATE.md`** → `Resumed` to trigger a retry on the next run.
+{fixes}
 
 ---
 *This issue was created automatically by the APK update pipeline.*

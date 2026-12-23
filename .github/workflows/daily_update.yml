@@ -34,11 +34,7 @@ jobs:
           HAS_GDRIVE_KEY: ${{ secrets.GDRIVE_API_KEY != '' }}
         run: |
           if [ "$HAS_GDRIVE_KEY" = "false" ]; then
-            echo "::warning::GDRIVE_API_KEY secret is not configured."
-            echo "::warning::See STATE.md for setup instructions."
-            echo "should_run=false" >> "$GITHUB_OUTPUT"
-            echo "state=MissingSecret" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "::warning::GDRIVE_API_KEY secret is not configured — MiXplorer website sync will still run, but Google Drive add-ons will be skipped."
           fi
 
           STATE="Running"

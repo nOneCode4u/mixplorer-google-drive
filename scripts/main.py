@@ -20,6 +20,11 @@ sys.path.insert(0, str(_SCRIPTS_DIR))
 from logger import get_logger
 from state_manager import read_state, write_state
 from drive_client import DriveClient, DriveError
+from mixplorer_site_client import (
+    MixplorerSiteClient,
+    MixplorerSiteError,
+    SiteRelease,
+)
 from apk_extractor import extract_apk_info, APKInfo
 from apk_renamer import (
     load_rename_map,
@@ -35,7 +40,7 @@ from changelog_fetcher import fetch_changelog
 
 log = get_logger("main")
 
-GDRIVE_API_KEY = os.environ["GDRIVE_API_KEY"]
+GDRIVE_API_KEY = os.environ.get("GDRIVE_API_KEY", "").strip()
 GH_TOKEN       = os.environ["GH_TOKEN"]
 GH_REPO        = os.environ["GH_REPO"]
 ROOT_FOLDER_ID = os.environ.get("GDRIVE_ROOT_FOLDER_ID", "1BfeK39boriHy-9q76eXLLqbCwfV17-Gv")
@@ -43,6 +48,9 @@ DEBUG_MODE     = os.environ.get("DEBUG_MODE", "false").lower() == "true"
 
 MANUAL_VERSIONS_FILE = Path("MANUAL_VERSIONS.md")
 DESCRIPTIONS_FILE    = Path("config/descriptions.json")
+
+GOOGLE_DRIVE_FOOTER = "*Mirrored from the developer's official Google Drive.*"
+WEBSITE_FOOTER      = "*Mirrored from the developer's official MiXplorer website.*"
 
 
 def load_json(path: Path, default):
@@ -270,7 +278,13 @@ def _body_is_valid(body: str) -> bool:
     return all(marker in body for marker in required_markers)
 
 
-def build_release_body(app_name: str, version_name: str, descriptions: dict, changelog: Optional[str]) -> str:
+def build_release_body(
+    app_name: str,
+    version_name: str,
+    descriptions: dict,
+    changelog: Optional[str],
+    source_footer: str = GOOGLE_DRIVE_FOOTER,
+) -> str:
     info          = descriptions.get(app_name, {})
     display       = info.get("display_name", get_display_name(app_name))
     icon          = info.get("icon", "📦")
@@ -286,7 +300,315 @@ def build_release_body(app_name: str, version_name: str, descriptions: dict, cha
         f"[![Get on Obtainium](https://img.shields.io/badge/Obtainium-Get%20App-7040D4?style=flat-square)]({obtainium_url})\n\n"
         f"---\n\n"
         f"{middle}"
-        f"*Mirrored from the developer's official Google Drive.*\n"
+        f"{source_footer}\n"
+    )
+
+
+def _extract_apks(
+    downloaded: list[tuple[Path, str]],
+    app_name: str,
+    manual_overrides: dict[str, dict],
+) -> tuple[list[tuple[Path, APKInfo]], list[str]]:
+    apk_infos: list[tuple[Path, APKInfo]] = []
+    failed_extractions: list[str] = []
+
+    for path, orig_name in downloaded:
+        override = manual_overrides.get(orig_name)
+        if override:
+            log.info(f"  Manual override applied for {orig_name}")
+            info = APKInfo(
+                version_name   = override["version_name"],
+                version_code   = override["version_code"],
+                package_name   = "manual-override",
+                arch           = override.get("arch", "java"),
+                source_methods = ["manual"],
+                confidence     = "manual",
+            )
+            apk_infos.append((path, info))
+            continue
+        try:
+            info = extract_apk_info(path)
+        except Exception as exc:
+            log.error(f"  Extraction exception for {orig_name}: {exc}")
+            info = None
+        if info is None:
+            failed_extractions.append(orig_name)
+        else:
+            apk_infos.append((path, info))
+
+    return apk_infos, failed_extractions
+
+
+def _publish_apk_release(
+    *,
+    rm,
+    notifier,
+    app_name: str,
+    version_name: str,
+    apk_infos: list[tuple[Path, APKInfo]],
+    app_dir: Path,
+    descriptions: dict,
+    existing: Optional[dict],
+    missing: set[str],
+    changelog: Optional[str],
+    source_footer: str,
+    make_latest: str,
+) -> tuple[bool, Optional[dict]]:
+    renamed_pairs = finalize_filenames(app_name, apk_infos)
+    final_files: list[Path] = []
+
+    for src, new_name in renamed_pairs:
+        dst = app_dir / new_name
+        if src.resolve() == dst.resolve():
+            log.info(f"  Already named correctly: {new_name}")
+            final_files.append(dst)
+        else:
+            try:
+                shutil.copy2(src, dst)
+            except shutil.SameFileError:
+                log.info(f"  Already in place: {new_name}")
+            final_files.append(dst)
+            log.info(f"  Renamed: {src.name}  →  {new_name}")
+
+    for f in final_files:
+        hits = re.findall(r"_v\d+[\.\d]*", f.name)
+        if len(hits) > 1:
+            log.error(f"  Double version detected in filename: {f.name}")
+            write_state("Paused", "Filename validation failure", f.name)
+            notifier.critical_error(
+                "Double version in filename",
+                f"'{f.name}' contains the version twice. Fix config/rename_map.json.",
+            )
+            return False, None
+
+    display      = descriptions.get(app_name, {}).get("display_name", get_display_name(app_name))
+    release_name = f"{display} v{version_name}"
+    tag          = f"{app_name}_v{version_name}"
+    release_body = build_release_body(
+        app_name,
+        version_name,
+        descriptions,
+        changelog,
+        source_footer=source_footer,
+    )
+
+    if existing:
+        release_id = existing["id"]
+        log.info(f"  Uploading missing assets to existing release {tag}")
+    else:
+        release    = rm.create_release(tag, release_name, release_body, make_latest=make_latest)
+        release_id = release["id"]
+
+    for file_path in final_files:
+        if existing and file_path.name not in missing:
+            log.info(f"  Asset already present, skipping: {file_path.name}")
+            continue
+        try:
+            rm.upload_asset(release_id, file_path)
+        except Exception as exc:
+            log.error(f"  Upload failed for {file_path.name}: {exc}")
+
+    expected = [f.name for f in final_files]
+    if not rm.verify_release(release_id, expected):
+        notifier.upload_failure(tag, expected)
+        return False, None
+
+    return True, {
+        "version_name": version_name,
+        "version_code": apk_infos[0][1].version_code,
+        "release_tag":  tag,
+        "release_id":   release_id,
+        "assets":       expected,
+        "updated_at":   datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def _expected_site_asset_names(release: SiteRelease) -> Optional[set[str]]:
+    """
+    Predict standardized filenames for fast-skip.
+    Returns None if any asset lacks a parsed build number so fast-skip is
+    bypassed (avoiding silently skipping unparsed assets).
+    """
+    names: set[str] = set()
+    for asset in release.assets:
+        if not asset.build:
+            return None
+        suffix = "" if asset.arch == "java" else f"-{asset.arch}"
+        names.add(f"MiXplorer_v{release.version}_B{asset.build}{suffix}.apk")
+    return names if names else None
+
+
+def process_site_release(
+    *,
+    site_client: MixplorerSiteClient,
+    rm,
+    notifier,
+    site_release: SiteRelease,
+    make_latest: str,
+    descriptions: dict,
+    manual_overrides: dict[str, dict],
+    work_dir: Path,
+) -> tuple[bool, Optional[dict]]:
+    app_name = "MiXplorer"
+    channel  = site_release.channel
+    label    = f"{app_name} ({channel})"
+    tag      = f"{app_name}_v{site_release.version}"
+
+    log.info("─" * 50)
+    log.info(f"Site release: {label}  v{site_release.version}  (build {site_release.build or 'unknown'})")
+    if not site_release.assets:
+        msg = f"No APK assets listed for {label} v{site_release.version}"
+        log.error(msg)
+        notifier.critical_error(label, msg)
+        if channel == "stable":
+            write_state("Error", "Empty website release", msg)
+        return False, None
+
+    log.info(f"Found {len(site_release.assets)} APK(s): {[a.filename for a in site_release.assets]}")
+
+    # Fast-skip before downloading APKs when the release is already complete on GitHub
+    existing        = rm.get_release_by_tag(tag)
+    existing_assets: set[str] = set()
+    expected_fast   = _expected_site_asset_names(site_release)
+    if existing and expected_fast:
+        existing_assets = rm.get_release_assets(existing["id"])
+        missing_fast    = expected_fast - existing_assets
+        if not missing_fast:
+            current_body = existing.get("body") or ""
+            if _body_is_valid(current_body):
+                log.info(f"  {tag} fully released — skipping download.")
+                return True, None
+            log.info(f"  {tag}: assets complete but body incomplete — will update")
+            changelog = site_release.changelog
+            if not changelog and channel == "stable":
+                log.info(f"  {tag}: falling back to XDA/APKMirror changelog fetcher.")
+                changelog = fetch_changelog(None, site_release.version, app_name=app_name)
+            release_body = build_release_body(
+                app_name,
+                site_release.version,
+                descriptions,
+                changelog,
+                source_footer=WEBSITE_FOOTER,
+            )
+            rm.update_release_body(existing["id"], release_body)
+            log.info(f"  {tag}: body restored")
+            return True, {"version_name": site_release.version, "body_updated": True}
+
+    app_dir = work_dir / f"{app_name}_{channel}"
+    app_dir.mkdir(parents=True, exist_ok=True)
+
+    downloaded:       list[tuple[Path, str]] = []
+    failed_downloads: list[str]              = []
+    failure_reasons:  dict[str, str]         = {}
+    arch_by_filename: dict[str, str]         = {a.filename: a.arch for a in site_release.assets}
+
+    for asset in site_release.assets:
+        dest = app_dir / asset.filename
+        ok, err_reason = site_client.download_asset(asset, dest)
+        if ok:
+            downloaded.append((dest, asset.filename))
+        else:
+            failed_downloads.append(asset.filename)
+            if err_reason:
+                failure_reasons[asset.filename] = err_reason
+
+    if failed_downloads:
+        should_pause = channel == "stable"
+        notifier.download_failure(
+            failed_downloads,
+            label,
+            source="mixplorer.com",
+            reasons=failure_reasons,
+            paused=should_pause,
+        )
+        if should_pause:
+            write_state("Paused", "Download failure", f"{label}: {failed_downloads}")
+        return False, None
+
+    apk_infos, failed_extractions = _extract_apks(downloaded, app_name, manual_overrides)
+    if failed_extractions:
+        append_pending_overrides(
+            [
+                {"filename": f, "app_name": app_name, "arch": arch_by_filename.get(f, "unknown")}
+                for f in failed_extractions
+            ]
+        )
+        notifier.extraction_failure(failed_extractions, label)
+        if channel == "stable":
+            write_state("Paused", "Extraction failure", f"{label}: {failed_extractions}")
+        return False, None
+
+    if not apk_infos:
+        msg = f"No APKInfo produced for {label} v{site_release.version}"
+        log.error(msg)
+        notifier.critical_error(label, msg)
+        if channel == "stable":
+            write_state("Error", "No APKInfo produced", msg)
+        return False, None
+
+    version_counts     = Counter(i.version_name for _, i in apk_infos)
+    primary_version, _ = version_counts.most_common(1)[0]
+    if len(version_counts) > 1:
+        log.warning(f"Mixed versions in {label}: {dict(version_counts)}. Using majority: {primary_version}")
+        apk_infos = [(p, i) for p, i in apk_infos if i.version_name == primary_version]
+
+    version_name = primary_version
+    if channel == "beta" and "beta" not in version_name.lower():
+        msg = (
+            f"Beta APK extracted versionName '{version_name}' does not include 'BETA' "
+            f"(filename version '{site_release.version}') — aborting to avoid colliding with stable tag."
+        )
+        log.error(msg)
+        notifier.critical_error(label, msg)
+        return False, None
+
+    tag          = f"{app_name}_v{version_name}"
+    existing     = rm.get_release_by_tag(tag)
+    missing: set[str] = set()
+
+    if existing:
+        existing_assets = rm.get_release_assets(existing["id"])
+        renamed_preview = finalize_filenames(app_name, apk_infos)
+        expected_names  = {new_name for _, new_name in renamed_preview}
+        missing         = expected_names - existing_assets
+
+        if not missing:
+            current_body = existing.get("body") or ""
+            if _body_is_valid(current_body):
+                log.info(f"  {tag} fully released — nothing to do.")
+                return True, None
+            log.info(f"  {tag}: assets complete but body incomplete — will update")
+
+    changelog = site_release.changelog
+    if not changelog and channel == "stable":
+        log.info(f"  {tag}: falling back to XDA/APKMirror changelog fetcher.")
+        changelog = fetch_changelog(None, version_name, app_name=app_name)
+
+    if existing and not missing:
+        release_body = build_release_body(
+            app_name,
+            version_name,
+            descriptions,
+            changelog,
+            source_footer=WEBSITE_FOOTER,
+        )
+        rm.update_release_body(existing["id"], release_body)
+        log.info(f"  {tag}: body restored")
+        return True, {"version_name": version_name, "body_updated": True}
+
+    return _publish_apk_release(
+        rm=rm,
+        notifier=notifier,
+        app_name=app_name,
+        version_name=version_name,
+        apk_infos=apk_infos,
+        app_dir=app_dir,
+        descriptions=descriptions,
+        existing=existing,
+        missing=missing,
+        changelog=changelog,
+        source_footer=WEBSITE_FOOTER,
+        make_latest=make_latest,
     )
 
 
@@ -326,32 +648,11 @@ def process_app(
         write_state("Paused", "Download failure", f"{app_name}: {failed_downloads}")
         return False, None
 
-    apk_infos:          list[tuple[Path, APKInfo]] = []
-    failed_extractions: list[str]                  = []
-
-    for path, meta in downloaded:
-        override = manual_overrides.get(meta["name"])
-        if override:
-            log.info(f"  Manual override applied for {meta['name']}")
-            info = APKInfo(
-                version_name   = override["version_name"],
-                version_code   = override["version_code"],
-                package_name   = "manual-override",
-                arch           = override.get("arch", "java"),
-                source_methods = ["manual"],
-                confidence     = "manual",
-            )
-            apk_infos.append((path, info))
-            continue
-        try:
-            info = extract_apk_info(path)
-        except Exception as exc:
-            log.error(f"  Extraction exception for {meta['name']}: {exc}")
-            info = None
-        if info is None:
-            failed_extractions.append(meta["name"])
-        else:
-            apk_infos.append((path, info))
+    apk_infos, failed_extractions = _extract_apks(
+        [(path, meta["name"]) for path, meta in downloaded],
+        app_name,
+        manual_overrides,
+    )
 
     if failed_extractions:
         append_pending_overrides(
@@ -404,75 +705,32 @@ def process_app(
     # Skip APK download/extract/rename — just rebuild body and update.
     if existing and not missing:
         changelog     = fetch_changelog(None, version_name, app_name=app_name)
-        release_body  = build_release_body(app_name, version_name, descriptions, changelog)
+        release_body  = build_release_body(
+            app_name,
+            version_name,
+            descriptions,
+            changelog,
+            source_footer=GOOGLE_DRIVE_FOOTER,
+        )
         rm.update_release_body(existing["id"], release_body)
         log.info(f"  {app_name} v{version_name}: body restored")
         return True, {"version_name": version_name, "body_updated": True}
 
-    renamed_pairs = finalize_filenames(app_name, apk_infos)
-    final_files: list[Path] = []
-
-    for src, new_name in renamed_pairs:
-        dst = app_dir / new_name
-        if src.resolve() == dst.resolve():
-            log.info(f"  Already named correctly: {new_name}")
-            final_files.append(dst)
-        else:
-            try:
-                shutil.copy2(src, dst)
-            except shutil.SameFileError:
-                log.info(f"  Already in place: {new_name}")
-            final_files.append(dst)
-            log.info(f"  Renamed: {src.name}  →  {new_name}")
-
-    for f in final_files:
-        hits = re.findall(r"_v\d+[\.\d]*", f.name)
-        if len(hits) > 1:
-            log.error(f"  Double version detected in filename: {f.name}")
-            write_state("Paused", "Filename validation failure", f.name)
-            notifier.critical_error("Double version in filename",
-                f"'{f.name}' contains the version twice. Fix config/rename_map.json.")
-            return False, None
-
-    changelog_apk = max(final_files, key=lambda p: p.stat().st_size)
-    changelog     = fetch_changelog(changelog_apk, version_name, app_name=app_name)
-
-    display      = descriptions.get(app_name, {}).get("display_name", get_display_name(app_name))
-    release_name = f"{display} v{version_name}"
-    tag          = f"{app_name}_v{version_name}"
-    release_body = build_release_body(app_name, version_name, descriptions, changelog)
-
-    if existing:
-        release_id = existing["id"]
-        log.info(f"  Uploading missing assets to existing release {tag}")
-    else:
-        make_latest = "true" if app_name == "MiXplorer" else "false"
-        release    = rm.create_release(tag, release_name, release_body, make_latest=make_latest)
-        release_id = release["id"]
-
-    for file_path in final_files:
-        # Skip assets that already exist on the release (partial-release recovery)
-        if existing and file_path.name not in missing:
-            log.info(f"  Asset already present, skipping: {file_path.name}")
-            continue
-        try:
-            rm.upload_asset(release_id, file_path)
-        except Exception as exc:
-            log.error(f"  Upload failed for {file_path.name}: {exc}")
-
-    expected = [f.name for f in final_files]
-    if not rm.verify_release(release_id, expected):
-        notifier.upload_failure(tag, expected)
-        return False, None
-
-    return True, {
-        "version_name": version_name,
-        "version_code": apk_infos[0][1].version_code,
-        "release_tag":  tag,
-        "release_id":   release_id,
-        "assets":       expected,
-        "updated_at":   datetime.now(timezone.utc).isoformat(),
-    }
+    changelog = fetch_changelog(None, version_name, app_name=app_name)
+    return _publish_apk_release(
+        rm=rm,
+        notifier=notifier,
+        app_name=app_name,
+        version_name=version_name,
+        apk_infos=apk_infos,
+        app_dir=app_dir,
+        descriptions=descriptions,
+        existing=existing,
+        missing=missing,
+        changelog=changelog,
+        source_footer=GOOGLE_DRIVE_FOOTER,
+        make_latest="false",
+    )
 
 
 def main() -> None:
@@ -488,86 +746,157 @@ def main() -> None:
         log.info("State is Paused — exiting without processing.")
         sys.exit(0)
 
-    drive    = DriveClient(GDRIVE_API_KEY)
-    rm       = ReleaseManager(GH_TOKEN, GH_REPO)
-    notifier = Notifier(rm)
+    rm                = ReleaseManager(GH_TOKEN, GH_REPO)
+    notifier          = Notifier(rm)
     descriptions      = load_json(DESCRIPTIONS_FILE, {})
     manual_overrides  = load_manual_overrides()
     rename_map        = load_rename_map()
-
-    try:
-        subfolders = drive.list_subfolders(ROOT_FOLDER_ID)
-    except DriveError as exc:
-        log.error(f"Cannot list Drive root: {exc}")
-        write_state("Error", "Drive API failure", str(exc))
-        notifier.critical_error("Listing Drive root folder", str(exc))
-        sys.exit(1)
-
-    log.info(f"Drive folders found: {[f['name'] for f in subfolders]}")
-
-    app_folders: list[tuple[dict, str]] = []
-    for folder in subfolders:
-        fname       = folder["name"]
-        clean_fname = _strip_version_suffix(fname)
-        lookup_key  = fname if fname in rename_map else clean_fname
-
-        if lookup_key in rename_map:
-            app_name = rename_map[lookup_key]
-        else:
-            app_name = auto_map_folder_name(fname)
-            log.info(f"Auto-mapped: {fname!r} → {app_name!r} (stored as {clean_fname!r})")
-            rename_map[clean_fname] = app_name
-            if clean_fname != fname:
-                rename_map[fname] = app_name
-            save_rename_map(rename_map)
-            notifier.new_app_discovered(fname, app_name)
-
-        app_folders.append((folder, app_name))
+    site_client       = MixplorerSiteClient()
 
     results: dict[str, str] = {}
     overall_success = True
+    drive_status_note = ""
 
     with tempfile.TemporaryDirectory(prefix="apk_update_") as tmp:
         work_dir = Path(tmp)
 
-        for folder_info, app_name in app_folders:
-            try:
-                ok, release_info = process_app(
-                    drive             = drive,
-                    rm                = rm,
-                    notifier          = notifier,
-                    folder_info       = folder_info,
-                    app_name          = app_name,
-                    descriptions      = descriptions,
-                    manual_overrides  = manual_overrides,
-                    work_dir          = work_dir,
-                )
-            except (DriveError, GitHubError) as exc:
-                log.error(f"API error for {app_name}: {exc}")
-                write_state("Error", f"API error in {app_name}", str(exc))
-                notifier.critical_error(app_name, traceback.format_exc())
-                results[app_name] = "api_error"
-                overall_success   = False
-                break
-            except Exception as exc:
-                log.exception(f"Unexpected error for {app_name}: {exc}")
-                write_state("Error", f"Unexpected error in {app_name}", str(exc))
-                notifier.critical_error(app_name, traceback.format_exc())
-                results[app_name] = "exception"
-                overall_success   = False
-                break
+        # ── 1. Official website (mixplorer.com): MiXplorer stable & beta ──────
+        site_releases, site_errors = site_client.fetch_releases_independent()
+        for err_channel, err_msg in site_errors.items():
+            res_key = f"MiXplorer ({err_channel})"
+            log.error(f"Cannot fetch {res_key} from mixplorer.com: {err_msg}")
+            if err_channel == "stable":
+                write_state("Error", f"mixplorer.com {err_channel} fetch failure", err_msg)
+            notifier.critical_error(f"Fetching {res_key}", err_msg)
+            results[res_key] = "api_error"
+            overall_success = False
 
-            if ok and release_info:
-                results[app_name]           = "released"
-                log.info(f"✓ Released: {app_name} v{release_info['version_name']}")
-            elif ok:
-                results[app_name] = "no_update"
-                log.info(f"○ No update: {app_name}")
-            else:
-                results[app_name] = "failed"
-                overall_success   = False
-                log.error(f"✗ Failed: {app_name}")
-                break
+        if site_releases:
+            # All site releases (including beta) are normal GitHub releases
+            # (prerelease=False). Only the highest-sorted release sets make_latest="true".
+            latest_sort_key = max(r.sort_key for r in site_releases)
+            for site_rel in site_releases:
+                res_key = f"MiXplorer ({site_rel.channel})"
+                make_latest = "true" if site_rel.sort_key == latest_sort_key else "false"
+                try:
+                    ok, release_info = process_site_release(
+                        site_client      = site_client,
+                        rm               = rm,
+                        notifier         = notifier,
+                        site_release     = site_rel,
+                        make_latest      = make_latest,
+                        descriptions     = descriptions,
+                        manual_overrides = manual_overrides,
+                        work_dir         = work_dir,
+                    )
+                except (MixplorerSiteError, GitHubError) as exc:
+                    log.error(f"API error for {res_key}: {exc}")
+                    if site_rel.channel == "stable":
+                        write_state("Error", f"API error in {res_key}", str(exc))
+                    notifier.critical_error(res_key, traceback.format_exc())
+                    results[res_key] = "api_error"
+                    overall_success  = False
+                    continue
+                except Exception as exc:
+                    log.exception(f"Unexpected error for {res_key}: {exc}")
+                    if site_rel.channel == "stable":
+                        write_state("Error", f"Unexpected error in {res_key}", str(exc))
+                    notifier.critical_error(res_key, traceback.format_exc())
+                    results[res_key] = "exception"
+                    overall_success  = False
+                    continue
+
+                if ok and release_info:
+                    results[res_key] = "released"
+                    log.info(f"✓ Released: {res_key} v{release_info['version_name']}")
+                elif ok:
+                    results[res_key] = "no_update"
+                    log.info(f"○ No update: {res_key}")
+                else:
+                    results[res_key] = "failed"
+                    overall_success  = False
+                    log.error(f"✗ Failed: {res_key}")
+
+        # ── 2. Google Drive: Official add-ons (skip any MiXplorer folder) ─────
+        if not GDRIVE_API_KEY:
+            log.warning("GDRIVE_API_KEY is not set — skipping Google Drive add-ons.")
+            drive_status_note = "  Drive=Skipped(NoKey)"
+            app_folders: list[tuple[dict, str]] = []
+        else:
+            drive = DriveClient(GDRIVE_API_KEY)
+            try:
+                subfolders = drive.list_subfolders(ROOT_FOLDER_ID)
+            except DriveError as exc:
+                log.error(f"Cannot list Drive root: {exc}")
+                write_state("Error", "Drive API failure", str(exc))
+                notifier.critical_error("Listing Drive root folder", str(exc))
+                results["Google Drive (add-ons)"] = "api_error"
+                overall_success = False
+                subfolders = []
+
+            log.info(f"Drive folders found: {[f['name'] for f in subfolders]}")
+
+            app_folders = []
+            for folder in subfolders:
+                fname       = folder["name"]
+                clean_fname = _strip_version_suffix(fname)
+                lookup_key  = fname if fname in rename_map else clean_fname
+
+                if lookup_key in rename_map:
+                    app_name = rename_map[lookup_key]
+                else:
+                    app_name = auto_map_folder_name(fname)
+                    log.info(f"Auto-mapped: {fname!r} → {app_name!r} (stored as {clean_fname!r})")
+                    rename_map[clean_fname] = app_name
+                    if clean_fname != fname:
+                        rename_map[fname] = app_name
+                    save_rename_map(rename_map)
+                    notifier.new_app_discovered(fname, app_name)
+
+                if app_name == "MiXplorer":
+                    log.info(f"Skipping Drive folder '{fname}' (MiXplorer is mirrored from mixplorer.com).")
+                    continue
+
+                app_folders.append((folder, app_name))
+
+            for folder_info, app_name in app_folders:
+                try:
+                    ok, release_info = process_app(
+                        drive             = drive,
+                        rm                = rm,
+                        notifier          = notifier,
+                        folder_info       = folder_info,
+                        app_name          = app_name,
+                        descriptions      = descriptions,
+                        manual_overrides  = manual_overrides,
+                        work_dir          = work_dir,
+                    )
+                except (DriveError, GitHubError) as exc:
+                    log.error(f"API error for {app_name}: {exc}")
+                    write_state("Error", f"API error in {app_name}", str(exc))
+                    notifier.critical_error(app_name, traceback.format_exc())
+                    results[app_name] = "api_error"
+                    overall_success   = False
+                    break
+                except Exception as exc:
+                    log.exception(f"Unexpected error for {app_name}: {exc}")
+                    write_state("Error", f"Unexpected error in {app_name}", str(exc))
+                    notifier.critical_error(app_name, traceback.format_exc())
+                    results[app_name] = "exception"
+                    overall_success   = False
+                    break
+
+                if ok and release_info:
+                    results[app_name] = "released"
+                    log.info(f"✓ Released: {app_name} v{release_info['version_name']}")
+                elif ok:
+                    results[app_name] = "no_update"
+                    log.info(f"○ No update: {app_name}")
+                else:
+                    results[app_name] = "failed"
+                    overall_success   = False
+                    log.error(f"✗ Failed: {app_name}")
+                    break
 
     # Automatically sync Obtainium links across all existing GitHub release descriptions with README.md
     try:
@@ -578,7 +907,7 @@ def main() -> None:
     released_n = sum(1 for v in results.values() if v == "released")
     skipped_n  = sum(1 for v in results.values() if v == "no_update")
     failed_n   = sum(1 for v in results.values() if v not in ("released", "no_update"))
-    summary    = f"Released={released_n}  Skipped={skipped_n}  Failed={failed_n}"
+    summary    = f"Released={released_n}  Skipped={skipped_n}  Failed={failed_n}{drive_status_note}"
 
     log.info("=" * 60)
     log.info(f"Pipeline complete — {summary}")
