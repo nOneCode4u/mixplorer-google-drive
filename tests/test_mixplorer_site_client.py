@@ -19,6 +19,7 @@ os.environ.setdefault("GH_REPO", "nOneCode4u/mixplorer-google-drive")
 
 import mixplorer_site_client as msc  # noqa: E402
 import main as pipeline_main  # noqa: E402
+from apk_extractor import APKInfo  # noqa: E402
 from notifier import Notifier  # noqa: E402
 
 
@@ -406,6 +407,217 @@ class TestReleaseBodyAndFormatting(unittest.TestCase):
         self.assertIn("HTTP 404 Not Found", kwargs["body"])
         self.assertIn("not** paused", kwargs["body"])
         self.assertNotIn("GDRIVE_API_KEY", kwargs["body"])
+
+
+class TestBetaStrippingAndReplacement(unittest.TestCase):
+    def test_strip_beta_suffix_and_expected_names(self):
+        self.assertEqual(msc.strip_beta_suffix("6.72.3-BETA"), "6.72.3")
+        self.assertEqual(msc.strip_beta_suffix("6.72.3-beta"), "6.72.3")
+        self.assertEqual(msc.strip_beta_suffix("6.72.3"), "6.72.3")
+        self.assertEqual(msc.strip_beta_suffix("6.72.3-BETA2"), "6.72.3-BETA2")
+
+        rel = msc.SiteRelease(
+            "beta",
+            "6.72.4-BETA",
+            "26122510",
+            [
+                msc.SiteAsset("MiXplorer_v6.72.4-BETA_B26122510.apk", "https://mixplorer.com/beta/u.apk", "26122510", "universal"),
+                msc.SiteAsset("MiXplorer_v6.72.4-BETA_B26122512-arm64.apk", "https://mixplorer.com/beta/a64.apk", "26122512", "arm64"),
+            ],
+            "- Beta note.",
+            msc.make_sort_key("6.72.4-BETA", "beta", "26122510"),
+        )
+        self.assertEqual(rel.public_version, "6.72.4")
+        self.assertEqual(
+            pipeline_main._expected_site_asset_names(rel),
+            {
+                "MiXplorer_v6.72.4_B26122510-universal.apk",
+                "MiXplorer_v6.72.4_B26122512-arm64.apk",
+            },
+        )
+
+    def test_filter_superseded_site_releases(self):
+        beta_6723 = msc.SiteRelease("beta", "6.72.3-BETA", "26122010", [], None, msc.make_sort_key("6.72.3-BETA", "beta", "26122010"))
+        stable_6723 = msc.SiteRelease("stable", "6.72.3", "26122110", [], None, msc.make_sort_key("6.72.3", "stable", "26122110"))
+        beta_6724 = msc.SiteRelease("beta", "6.72.4-BETA", "26122510", [], None, msc.make_sort_key("6.72.4-BETA", "beta", "26122510"))
+
+        active, skipped = pipeline_main.filter_superseded_site_releases([beta_6723, stable_6723])
+        self.assertEqual(active, [stable_6723])
+        self.assertEqual(skipped, [beta_6723])
+
+        active2, skipped2 = pipeline_main.filter_superseded_site_releases([stable_6723, beta_6724])
+        self.assertEqual(active2, [stable_6723, beta_6724])
+        self.assertEqual(skipped2, [])
+
+    def test_process_site_release_strips_beta_from_tag_title_and_filename(self):
+        beta_rel = msc.SiteRelease(
+            "beta",
+            "6.72.4-BETA",
+            "26122510",
+            [msc.SiteAsset("MiXplorer_v6.72.4-BETA_B26122510.apk", "https://mixplorer.com/beta/u.apk", "26122510", "universal")],
+            "- New beta fix.",
+            msc.make_sort_key("6.72.4-BETA", "beta", "26122510"),
+        )
+        site_client = MagicMock()
+        def fake_dl(asset, dest):
+            dest.write_bytes(_make_valid_zip_bytes())
+            return True, None
+        site_client.download_asset.side_effect = fake_dl
+
+        rm = MagicMock()
+        rm.get_release_by_tag.return_value = None
+        rm.create_release.return_value = {"id": 42}
+        rm.verify_release.return_value = True
+        notifier = MagicMock()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(
+                pipeline_main,
+                "extract_apk_info",
+                return_value=APKInfo("6.72.4-BETA", "26122510", "com.mixplorer.beta", "universal"),
+            ):
+                ok, info = pipeline_main.process_site_release(
+                    site_client=site_client,
+                    rm=rm,
+                    notifier=notifier,
+                    site_release=beta_rel,
+                    make_latest="true",
+                    descriptions={"MiXplorer": {"display_name": "MiXplorer", "icon": "📁"}},
+                    manual_overrides={},
+                    work_dir=Path(tmp),
+                )
+
+        self.assertTrue(ok)
+        self.assertEqual(info["release_tag"], "MiXplorer_v6.72.4")
+        self.assertEqual(info["assets"], ["MiXplorer_v6.72.4_B26122510-universal.apk"])
+        tag, title, body = rm.create_release.call_args.args
+        self.assertEqual(tag, "MiXplorer_v6.72.4")
+        self.assertEqual(title, "MiXplorer v6.72.4")
+        self.assertNotIn("BETA", tag)
+        self.assertNotIn("BETA", title)
+        self.assertIn("- New beta fix.", body)
+        uploaded_path = rm.upload_asset.call_args.args[1]
+        self.assertEqual(uploaded_path.name, "MiXplorer_v6.72.4_B26122510-universal.apk")
+
+    def test_beta_skips_when_existing_release_has_newer_build(self):
+        beta_rel = msc.SiteRelease(
+            "beta",
+            "6.72.3-BETA",
+            "26122010",
+            [msc.SiteAsset("MiXplorer_v6.72.3-BETA_B26122010.apk", "https://mixplorer.com/beta/u.apk", "26122010", "universal")],
+            "- Old beta.",
+            msc.make_sort_key("6.72.3-BETA", "beta", "26122010"),
+        )
+        site_client = MagicMock()
+        rm = MagicMock()
+        rm.get_release_by_tag.return_value = {"id": 10, "body": ""}
+        rm.get_release_asset_details.return_value = [
+            {"id": 101, "name": "MiXplorer_v6.72.3_B26122110-universal.apk"},
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, info = pipeline_main.process_site_release(
+                site_client=site_client,
+                rm=rm,
+                notifier=MagicMock(),
+                site_release=beta_rel,
+                make_latest="false",
+                descriptions={},
+                manual_overrides={},
+                work_dir=Path(tmp),
+            )
+        self.assertTrue(ok)
+        self.assertIsNone(info)
+        site_client.download_asset.assert_not_called()
+        rm.upload_asset.assert_not_called()
+
+    def test_stable_replaces_superseded_beta_assets_after_verify(self):
+        stable_rel = msc.SiteRelease(
+            "stable",
+            "6.72.4",
+            "26122610",
+            [msc.SiteAsset("MiXplorer_v6.72.4_B26122610.apk", "https://mixplorer.com/latest/u", "26122610", "universal")],
+            "- Final stable fix.",
+            msc.make_sort_key("6.72.4", "stable", "26122610"),
+        )
+        site_client = MagicMock()
+        def fake_dl(asset, dest):
+            dest.write_bytes(_make_valid_zip_bytes())
+            return True, None
+        site_client.download_asset.side_effect = fake_dl
+
+        rm = MagicMock()
+        rm.get_release_by_tag.return_value = {"id": 55, "body": "old"}
+        rm.get_release_asset_details.return_value = [
+            {"id": 900, "name": "MiXplorer_v6.72.4_B26122510-universal.apk"},
+        ]
+        rm.verify_release.return_value = True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(
+                pipeline_main,
+                "extract_apk_info",
+                return_value=APKInfo("6.72.4", "26122610", "com.mixplorer", "universal"),
+            ):
+                ok, info = pipeline_main.process_site_release(
+                    site_client=site_client,
+                    rm=rm,
+                    notifier=MagicMock(),
+                    site_release=stable_rel,
+                    make_latest="true",
+                    descriptions={"MiXplorer": {"display_name": "MiXplorer", "icon": "📁"}},
+                    manual_overrides={},
+                    work_dir=Path(tmp),
+                )
+
+        self.assertTrue(ok)
+        self.assertEqual(info["assets"], ["MiXplorer_v6.72.4_B26122610-universal.apk"])
+        rm.upload_asset.assert_called_once()
+        rm.verify_release.assert_called_once_with(55, ["MiXplorer_v6.72.4_B26122610-universal.apk"])
+        rm.update_release.assert_called_once()
+        self.assertEqual(rm.update_release.call_args.kwargs["make_latest"], "true")
+        self.assertIn("- Final stable fix.", rm.update_release.call_args.kwargs["body"])
+        rm.delete_release_asset.assert_called_once_with(900)
+
+    def test_stable_does_not_delete_old_assets_when_verify_fails(self):
+        stable_rel = msc.SiteRelease(
+            "stable",
+            "6.72.4",
+            "26122610",
+            [msc.SiteAsset("MiXplorer_v6.72.4_B26122610.apk", "https://mixplorer.com/latest/u", "26122610", "universal")],
+            "- Final stable fix.",
+            msc.make_sort_key("6.72.4", "stable", "26122610"),
+        )
+        site_client = MagicMock()
+        site_client.download_asset.side_effect = lambda a, d: (d.write_bytes(_make_valid_zip_bytes()), None)[1] or (True, None)
+
+        rm = MagicMock()
+        rm.get_release_by_tag.return_value = {"id": 55, "body": "old"}
+        rm.get_release_asset_details.return_value = [
+            {"id": 900, "name": "MiXplorer_v6.72.4_B26122510-universal.apk"},
+        ]
+        rm.verify_release.return_value = False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(
+                pipeline_main,
+                "extract_apk_info",
+                return_value=APKInfo("6.72.4", "26122610", "com.mixplorer", "universal"),
+            ):
+                ok, _ = pipeline_main.process_site_release(
+                    site_client=site_client,
+                    rm=rm,
+                    notifier=MagicMock(),
+                    site_release=stable_rel,
+                    make_latest="true",
+                    descriptions={},
+                    manual_overrides={},
+                    work_dir=Path(tmp),
+                )
+
+        self.assertFalse(ok)
+        rm.delete_release_asset.assert_not_called()
+        rm.update_release.assert_not_called()
 
 
 if __name__ == "__main__":

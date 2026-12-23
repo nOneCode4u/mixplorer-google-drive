@@ -197,20 +197,42 @@ class ReleaseManager:
 
     def update_release_body(self, release_id: int, body: str) -> None:
         """Update the description (body) of an existing release."""
-        resp = self._request(
-            "PATCH",
-            f"releases/{release_id}",
-            json={"body": body},
-        )
-        resp.raise_for_status()
-        log.info(f"  Release body updated (release_id={release_id})")
+        self.update_release(release_id, body=body)
 
+    def update_release(
+        self,
+        release_id: int,
+        *,
+        body: Optional[str] = None,
+        make_latest: Optional[str] = None,
+    ) -> None:
+        """Update release metadata (body and/or make_latest)."""
+        payload: dict = {}
+        if body is not None:
+            payload["body"] = body
+        if make_latest is not None:
+            payload["make_latest"] = make_latest
+        if not payload:
+            return
+        resp = self._request("PATCH", f"releases/{release_id}", json=payload)
+        resp.raise_for_status()
+        log.info(f"  Release updated (release_id={release_id}, fields={sorted(payload.keys())})")
+
+    def get_release_asset_details(self, release_id: int) -> list[dict]:
+        """Return raw asset dicts ({id, name, ...}) currently attached to *release_id*."""
+        resp = self._request("GET", f"releases/{release_id}")
+        resp.raise_for_status()
+        return list(resp.json().get("assets", []))
 
     def get_release_assets(self, release_id: int) -> set[str]:
         """Return the set of asset filenames currently attached to *release_id*."""
-        resp = self._request("GET", f"releases/{release_id}")
+        return {a["name"] for a in self.get_release_asset_details(release_id)}
+
+    def delete_release_asset(self, asset_id: int) -> None:
+        """Delete a single release asset by ID."""
+        resp = self._request("DELETE", f"releases/assets/{asset_id}")
         resp.raise_for_status()
-        return {a["name"] for a in resp.json().get("assets", [])}
+        log.info(f"  Deleted superseded asset (asset_id={asset_id})")
 
 
     def create_issue(

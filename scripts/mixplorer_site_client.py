@@ -62,8 +62,19 @@ _CHANGELOG_HEADER_RE = re.compile(
 
 # Strips trailing pre-release channel suffixes when matching beta changelogs
 _CHANNEL_SUFFIX_RE = re.compile(r"-(?:BETA|ALPHA|RC\d*)$", re.IGNORECASE)
+_BETA_SUFFIX_RE = re.compile(r"-BETA$", re.IGNORECASE)
 
 _LEADING_BULLET_RE = re.compile(r"^[•\-\*·▪▸➤→\u2022]\s*")
+
+
+def strip_beta_suffix(version_name: str) -> str:
+    """Remove a trailing '-BETA' suffix (case-insensitive) for public release tags/titles/filenames."""
+    return _BETA_SUFFIX_RE.sub("", version_name.strip())
+
+
+def base_version_tuple(version_name: str) -> tuple[int, ...]:
+    """Return numeric version tuple ignoring trailing channel suffixes (e.g. '-BETA')."""
+    return _numeric_version_tuple(version_name)
 
 
 class MixplorerSiteError(RuntimeError):
@@ -92,6 +103,11 @@ class SiteRelease:
     assets: list[SiteAsset]
     changelog: Optional[str]
     sort_key: tuple[tuple[int, ...], int, int]
+
+    @property
+    def public_version(self) -> str:
+        """Version string used in GitHub release tag, title, and uploaded APK filenames."""
+        return strip_beta_suffix(self.version)
 
 
 def compute_crc32_hex(filename: str) -> str:
