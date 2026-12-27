@@ -33,11 +33,12 @@ def _make_valid_zip_bytes(payload: bytes = b"dummy-apk-payload") -> bytes:
 class TestCRC32AndUrls(unittest.TestCase):
     def test_verified_live_crc32_vectors(self):
         cases = {
+            "MiXplorer_v6.72.4_B26122710.apk": "b1852454",
+            "MiXplorer_v6.72.4_B26122711-arm.apk": "b0b1c308",
+            "MiXplorer_v6.72.4_B26122712-arm64.apk": "f470b0e7",
+            "MiXplorer_v6.72.4_B26122713-x86.apk": "3842d643",
+            "MiXplorer_v6.72.4_B26122714-x64.apk": "fa781a32",
             "MiXplorer_v6.72.3_B26122110.apk": "d8e16ff4",
-            "MiXplorer_v6.72.3_B26122111-arm.apk": "b4eacf73",
-            "MiXplorer_v6.72.3_B26122112-arm64.apk": "310d58aa",
-            "MiXplorer_v6.72.3_B26122113-x86.apk": "3c19da38",
-            "MiXplorer_v6.72.3_B26122114-x64.apk": "fe231649",
             "Changelog_v6.txt": "8c6a51cb",
         }
         for filename, expected_hex in cases.items():
@@ -58,66 +59,67 @@ class TestCRC32AndUrls(unittest.TestCase):
         self.assertLess(len(result), 8)
 
     def test_stable_download_url(self):
-        url = msc.build_stable_download_url("MiXplorer_v6.72.3_B26122110.apk")
+        url = msc.build_stable_download_url("MiXplorer_v6.72.4_B26122710.apk")
         self.assertEqual(
             url,
-            "https://mixplorer.com/latest/download.php?n=MiXplorer_v6.72.3_B26122110.apk&h=d8e16ff4",
+            "https://mixplorer.com/latest/download.php?n=MiXplorer_v6.72.4_B26122710.apk&h=b1852454",
         )
 
 
-class TestStableAndBetaParsing(unittest.TestCase):
+class TestStableParsingAndBetaSkip(unittest.TestCase):
     def test_resolve_stable_derives_five_arches(self):
         payload = {
             "MiX": {
-                "version": "6.72.3",
-                "build": 26122110,
-                "filename": "MiXplorer_v6.72.3_B26122110.apk",
+                "version": "6.72.4",
+                "build": 26122710,
+                "filename": "MiXplorer_v6.72.4_B26122710.apk",
                 "checksums": {
-                    "md5": "4ca7f93f11c93e76c9d509ead481a61b",
-                    "sha-1": "776df48a1c276b03d54686146ee880e0f969b646",
+                    "md5": "9629c296757c9548377feb2400b6cfd2",
+                    "sha-1": "c583e97faff280bfe3fee0c10d9c4ae4331abb54",
                 },
                 "changelog": [
-                    "B26122110-v6.72.3:",
-                    "Fixed ZIP encoding flag.",
-                    "Fixed root daemon zombie process leaks.",
+                    "B26122710-v6.72.4:",
+                    "Fixed AutoTask issue.",
+                    "Fixed sorting issue.",
                     "",
-                    "B26121710-v6.72.2:",
+                    "B26122110-v6.72.3:",
                     "Old entry that must NOT appear.",
                 ],
             }
         }
         rel = msc.resolve_stable_release(payload)
-        self.assertEqual(rel.channel, "stable")
-        self.assertEqual(rel.version, "6.72.3")
-        self.assertEqual(rel.build, "26122110")
+        self.assertEqual(rel.version, "6.72.4")
+        self.assertEqual(rel.build, "26122710")
         self.assertEqual([a.arch for a in rel.assets], ["universal", "arm", "arm64", "x86", "x64"])
         self.assertEqual(
             [a.filename for a in rel.assets],
             [
-                "MiXplorer_v6.72.3_B26122110.apk",
-                "MiXplorer_v6.72.3_B26122111-arm.apk",
-                "MiXplorer_v6.72.3_B26122112-arm64.apk",
-                "MiXplorer_v6.72.3_B26122113-x86.apk",
-                "MiXplorer_v6.72.3_B26122114-x64.apk",
+                "MiXplorer_v6.72.4_B26122710.apk",
+                "MiXplorer_v6.72.4_B26122711-arm.apk",
+                "MiXplorer_v6.72.4_B26122712-arm64.apk",
+                "MiXplorer_v6.72.4_B26122713-x86.apk",
+                "MiXplorer_v6.72.4_B26122714-x64.apk",
             ],
         )
-        self.assertEqual(rel.assets[0].md5, "4ca7f93f11c93e76c9d509ead481a61b")
-        self.assertEqual(rel.assets[0].sha1, "776df48a1c276b03d54686146ee880e0f969b646")
+        self.assertEqual(rel.assets[0].md5, "9629c296757c9548377feb2400b6cfd2")
+        self.assertEqual(rel.assets[0].sha1, "c583e97faff280bfe3fee0c10d9c4ae4331abb54")
         for a in rel.assets[1:]:
             self.assertIsNone(a.md5)
             self.assertIsNone(a.sha1)
         self.assertEqual(
             rel.changelog,
-            "- Fixed ZIP encoding flag.\n- Fixed root daemon zombie process leaks.",
+            "- Fixed AutoTask issue.\n- Fixed sorting issue.",
         )
 
-    def test_resolve_stable_rejects_null_and_empty_fields(self):
+    def test_resolve_stable_rejects_null_empty_and_beta_fields(self):
         bad_payloads = [
-            {"MiX": {"version": None, "filename": "MiXplorer_v6.72.3_B26122110.apk"}},
-            {"MiX": {"version": "6.72.3", "filename": None}},
-            {"MiX": {"version": "6.72.3", "filename": "MiXplorer_v6.72.3_B26122110.apk", "filenames": [""]}},
-            {"MiX": {"version": "6.72.3", "filename": "MiXplorer_v6.72.3_B26122110.apk", "build": "bad"}},
-            {"MiX": {"version": "6.72.3", "filename": "MiXplorer_v6.72.3_B26122110.apk", "filenames": "oops"}},
+            {"MiX": {"version": None, "filename": "MiXplorer_v6.72.4_B26122710.apk"}},
+            {"MiX": {"version": "6.72.4", "filename": None}},
+            {"MiX": {"version": "6.72.4", "filename": "MiXplorer_v6.72.4_B26122710.apk", "filenames": [""]}},
+            {"MiX": {"version": "6.72.4", "filename": "MiXplorer_v6.72.4_B26122710.apk", "build": "bad"}},
+            {"MiX": {"version": "6.72.4", "filename": "MiXplorer_v6.72.4_B26122710.apk", "filenames": "oops"}},
+            {"MiX": {"version": "6.72.4-BETA", "filename": "MiXplorer_v6.72.4-BETA_B26122510.apk"}},
+            {"MiX": {"version": "6.72.4", "filename": "MiXplorer_v6.72.4-BETA_B26122510.apk"}},
         ]
         for payload in bad_payloads:
             with self.subTest(payload=payload):
@@ -144,137 +146,40 @@ class TestStableAndBetaParsing(unittest.TestCase):
         ])
         self.assertIsNone(rel.changelog)
 
-    def test_parse_beta_html_and_changelog_txt(self):
-        html = """
-        <div class="release-card beta-card">
-          <div class="download-buttons-group beta-downloads">
-            <a href="MiXplorer_v6.72.3-BETA_B26122010.apk">Universal</a>
-            <a href="MiXplorer_v6.72.3-BETA_B26122012-arm64.apk">ARM64</a>
-            <a href="MiXplorer_v6.72.3-BETA_B26122011-arm.apk">ARM</a>
-            <a href="MiXplorer_v6.72.3-BETA_B26122013-x86.apk">x86</a>
-            <a href="MiXplorer_v6.72.3-BETA_B26122014-x64.apk">x64</a>
-          </div>
-          <div class="changelog-box">
-            <ul>
-              <li>v6.72.3:</li>
-              <li>• Fallback HTML note.</li>
-            </ul>
-          </div>
-        </div>
-        """
-        cl_txt = "v6.72.3:\n• Fixed beta issue A.\n• Fixed beta issue B.\n\nv6.72.2:\n• Old beta note.\n"
-        rel = msc.parse_beta_html(html, changelog_txt=cl_txt)
-        self.assertIsNotNone(rel)
-        self.assertEqual(rel.channel, "beta")
-        self.assertEqual(rel.version, "6.72.3-BETA")
-        self.assertEqual(rel.build, "26122010")
-        self.assertEqual(len(rel.assets), 5)
-        self.assertEqual(
-            rel.assets[0].url,
-            "https://mixplorer.com/beta/MiXplorer_v6.72.3-BETA_B26122010.apk",
-        )
-        self.assertEqual(rel.changelog, "- Fixed beta issue A.\n- Fixed beta issue B.")
-
-    def test_parse_beta_html_fallback_empty_and_structural_errors(self):
-        html = """
-        <div class="release-card beta-card">
-          <div class="download-buttons-group beta-downloads">
-            <a href="MiXplorer_v6.72.4-BETA_B26122510.apk">Universal</a>
-          </div>
-          <div class="changelog-box">
-            <ul>
-              <li>v6.72.4:</li>
-              <li>• HTML-only beta bullet.</li>
-            </ul>
-          </div>
-        </div>
-        """
-        rel = msc.parse_beta_html(html, changelog_txt="v6.72.3:\n• Wrong version.\n")
-        self.assertIsNotNone(rel)
-        self.assertEqual(rel.changelog, "- HTML-only beta bullet.")
-
-        empty_html = '<div class="release-card beta-card"><div class="download-buttons-group beta-downloads"></div></div>'
-        self.assertIsNone(msc.parse_beta_html(empty_html))
-
-        with self.assertRaises(msc.MixplorerSiteError):
-            msc.parse_beta_html("<html><body>WAF challenge</body></html>")
-
-        bad_apk_html = (
-            '<div class="release-card beta-card">'
-            '<div class="download-buttons-group beta-downloads">'
-            '<a href="weird_unparseable.apk">APK</a>'
-            '</div></div>'
-        )
-        with self.assertRaises(msc.MixplorerSiteError):
-            msc.parse_beta_html(bad_apk_html)
-
-    def test_parse_version_changelog_prefers_exact_match(self):
+    def test_parse_version_changelog_exact_only(self):
         lines = [
-            "v6.72.3:",
+            "v6.72.4:",
             "• Stable note.",
             "",
-            "v6.72.3-BETA:",
-            "• Exact beta note.",
+            "v6.72.4-BETA:",
+            "• Beta note.",
             "",
-            "v6.72.2:",
+            "v6.72.3:",
             "• Old note.",
         ]
-        self.assertEqual(msc.parse_version_changelog(lines, "6.72.3-BETA"), "- Exact beta note.")
-        self.assertEqual(msc.parse_version_changelog(lines, "6.72.3"), "- Stable note.")
+        self.assertEqual(msc.parse_version_changelog(lines, "6.72.4"), "- Stable note.")
+        self.assertEqual(msc.parse_version_changelog(lines, "6.72.4-BETA"), "- Beta note.")
+        self.assertIsNone(msc.parse_version_changelog(lines, "9.9.9"))
 
-    def test_fetch_beta_decodes_utf8_bullets_without_charset_header(self):
-        html_bytes = (
-            '<div class="release-card beta-card">'
-            '<div class="download-buttons-group beta-downloads">'
-            '<a href="MiXplorer_v6.72.3-BETA_B26122010.apk">Universal</a>'
-            '</div></div>'
-        ).encode("utf-8")
-        cl_bytes = "v6.72.3:\n• Fixed bullet.\n".encode("utf-8")
-
-        def make_resp(content: bytes):
-            r = MagicMock()
-            r.status_code = 200
-            r.content = content
-            r.text = content.decode("iso-8859-1")
-            r.raise_for_status.return_value = None
-            return r
-
-        sess = MagicMock()
-        sess.get.side_effect = [make_resp(html_bytes), make_resp(cl_bytes)]
-        client = msc.MixplorerSiteClient(session=sess)
-        rel = client.fetch_beta_release()
-        self.assertIsNotNone(rel)
-        self.assertEqual(rel.changelog, "- Fixed bullet.")
-
-    def test_fetch_releases_independent_isolates_beta_failure(self):
+    def test_fetch_releases_independent_only_fetches_stable_and_skips_beta(self):
         client = msc.MixplorerSiteClient()
-        stable_rel = msc.SiteRelease("stable", "6.72.3", "26122110", [], None, ((6, 72, 3), 1, 26122110))
+        stable_rel = msc.SiteRelease("6.72.4", "26122710", [], None, ((6, 72, 4), 26122710))
         with patch.object(client, "fetch_stable_release", return_value=stable_rel), \
-             patch.object(client, "fetch_beta_release", side_effect=msc.MixplorerSiteError("HTTP 503")):
+             patch.object(client, "_get", side_effect=AssertionError("must not fetch /beta/")) as mock_get:
             releases, errors = client.fetch_releases_independent()
         self.assertEqual(releases, [stable_rel])
-        self.assertEqual(errors, {"beta": "HTTP 503"})
+        self.assertEqual(errors, {})
+        self.assertEqual(mock_get.call_count, 0)
 
-    def test_fetch_beta_raises_on_404(self):
-        resp_404 = MagicMock()
-        resp_404.status_code = 404
-        http_err = requests.HTTPError("404 Not Found", response=resp_404)
-        resp_404.raise_for_status.side_effect = http_err
-
-        sess = MagicMock()
-        sess.get.return_value = resp_404
-        client = msc.MixplorerSiteClient(session=sess)
-        with self.assertRaises(msc.MixplorerSiteError):
-            client.fetch_beta_release()
-        # Permanent 404 must not retry 3 times
-        self.assertEqual(sess.get.call_count, 1)
-
-    def test_sort_key_orders_beta_before_same_stable_and_after_older_stable(self):
-        beta_6723 = msc.make_sort_key("6.72.3-BETA", "beta", "26122010")
-        stable_6723 = msc.make_sort_key("6.72.3", "stable", "26122110")
-        beta_6724 = msc.make_sort_key("6.72.4-BETA", "beta", "26122510")
-        self.assertLess(beta_6723, stable_6723)
-        self.assertLess(stable_6723, beta_6724)
+    def test_sort_key_orders_by_version_then_build(self):
+        self.assertLess(
+            msc.make_sort_key("6.72.3", "26122110"),
+            msc.make_sort_key("6.72.4", "26122710"),
+        )
+        self.assertLess(
+            msc.make_sort_key("6.72.4", "26122710"),
+            msc.make_sort_key("6.72.4", "26122720"),
+        )
 
 
 class TestDownloadAssetValidation(unittest.TestCase):
@@ -298,7 +203,6 @@ class TestDownloadAssetValidation(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "test.apk"
 
-            # 1. JSON Content-Type trap (non-retryable -> 1 call)
             sess = MagicMock()
             sess.get.return_value = self._mock_response(b'{"MiX":{}}', "application/json")
             client = msc.MixplorerSiteClient(session=sess)
@@ -309,7 +213,6 @@ class TestDownloadAssetValidation(unittest.TestCase):
             self.assertEqual(sess.get.call_count, 1)
             self.assertFalse(dest.exists())
 
-            # 2. Bad magic bytes (non-retryable -> 1 call)
             sess.reset_mock()
             sess.get.return_value = self._mock_response(b"NOT_A_ZIP", "application/vnd.android.package-archive")
             ok, err = client.download_asset(asset, dest)
@@ -318,7 +221,6 @@ class TestDownloadAssetValidation(unittest.TestCase):
             self.assertEqual(sess.get.call_count, 1)
             self.assertFalse(dest.exists())
 
-            # 3. Truncated Content-Length (retryable -> 3 calls)
             sess.reset_mock()
             sess.get.return_value = self._mock_response(
                 fake_zip[:10],
@@ -331,7 +233,6 @@ class TestDownloadAssetValidation(unittest.TestCase):
             self.assertEqual(sess.get.call_count, 3)
             self.assertFalse(dest.exists())
 
-            # 4. Bad MD5 (non-retryable -> 1 call)
             sess.reset_mock()
             sess.get.return_value = self._mock_response(fake_zip, "application/vnd.android.package-archive")
             bad_asset = msc.SiteAsset("a.apk", "https://mixplorer.com/a", "1", "universal", md5="0" * 32)
@@ -341,7 +242,6 @@ class TestDownloadAssetValidation(unittest.TestCase):
             self.assertEqual(sess.get.call_count, 1)
             self.assertFalse(dest.exists())
 
-            # 5. Valid ZIP + matching MD5 and SHA-1
             sess.reset_mock()
             sess.get.return_value = self._mock_response(
                 fake_zip,
@@ -362,14 +262,14 @@ class TestReleaseBodyAndFormatting(unittest.TestCase):
         descriptions = {"MiXplorer": {"display_name": "MiXplorer", "icon": "📁"}}
         body = pipeline_main.build_release_body(
             "MiXplorer",
-            "6.72.3",
+            "6.72.4",
             descriptions,
-            "- Fixed ZIP encoding flag.\n- Fixed root daemon zombie process leaks.",
+            "- Fixed AutoTask issue.\n- Fixed sorting issue.",
             source_footer=pipeline_main.WEBSITE_FOOTER,
         )
         self.assertTrue(body.startswith("## 📁 MiXplorer\n\n[![Get on Obtainium]("))
         self.assertIn("https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/", body)
-        self.assertIn("### What's New\n\n- Fixed ZIP encoding flag.\n- Fixed root daemon zombie process leaks.", body)
+        self.assertIn("### What's New\n\n- Fixed AutoTask issue.\n- Fixed sorting issue.", body)
         self.assertTrue(body.endswith("*Mirrored from the developer's official MiXplorer website.*\n"))
         self.assertTrue(pipeline_main._body_is_valid(body))
 
@@ -384,12 +284,11 @@ class TestReleaseBodyAndFormatting(unittest.TestCase):
 
     def test_expected_site_asset_names_returns_none_when_build_missing(self):
         rel = msc.SiteRelease(
-            "beta",
-            "6.72.3-BETA",
+            "6.72.4",
             None,
-            [msc.SiteAsset("weird.apk", "https://mixplorer.com/beta/weird.apk", None, "universal")],
+            [msc.SiteAsset("weird.apk", "https://mixplorer.com/latest/weird.apk", None, "universal")],
             None,
-            ((6, 72, 3), 0, 0),
+            ((6, 72, 4), 0),
         )
         self.assertIsNone(pipeline_main._expected_site_asset_names(rel))
 
@@ -397,66 +296,44 @@ class TestReleaseBodyAndFormatting(unittest.TestCase):
         rm = MagicMock()
         notifier = Notifier(rm)
         notifier.download_failure(
-            ["MiXplorer_v6.72.3_B26122110.apk"],
-            "MiXplorer (beta)",
+            ["MiXplorer_v6.72.4_B26122710.apk"],
+            "MiXplorer",
             source="mixplorer.com",
-            reasons={"MiXplorer_v6.72.3_B26122110.apk": "HTTP 404 Not Found"},
-            paused=False,
+            reasons={"MiXplorer_v6.72.4_B26122710.apk": "HTTP 404 Not Found"},
+            paused=True,
         )
         _, kwargs = rm.create_issue.call_args
         self.assertIn("HTTP 404 Not Found", kwargs["body"])
-        self.assertIn("not** paused", kwargs["body"])
         self.assertNotIn("GDRIVE_API_KEY", kwargs["body"])
 
 
-class TestBetaStrippingAndReplacement(unittest.TestCase):
-    def test_strip_beta_suffix_and_expected_names(self):
-        self.assertEqual(msc.strip_beta_suffix("6.72.3-BETA"), "6.72.3")
-        self.assertEqual(msc.strip_beta_suffix("6.72.3-beta"), "6.72.3")
-        self.assertEqual(msc.strip_beta_suffix("6.72.3"), "6.72.3")
-        self.assertEqual(msc.strip_beta_suffix("6.72.3-BETA2"), "6.72.3-BETA2")
-
+class TestStableReleasePublishing(unittest.TestCase):
+    def test_expected_names_for_stable_release(self):
         rel = msc.SiteRelease(
-            "beta",
-            "6.72.4-BETA",
-            "26122510",
+            "6.72.4",
+            "26122710",
             [
-                msc.SiteAsset("MiXplorer_v6.72.4-BETA_B26122510.apk", "https://mixplorer.com/beta/u.apk", "26122510", "universal"),
-                msc.SiteAsset("MiXplorer_v6.72.4-BETA_B26122512-arm64.apk", "https://mixplorer.com/beta/a64.apk", "26122512", "arm64"),
+                msc.SiteAsset("MiXplorer_v6.72.4_B26122710.apk", "https://mixplorer.com/latest/u", "26122710", "universal"),
+                msc.SiteAsset("MiXplorer_v6.72.4_B26122712-arm64.apk", "https://mixplorer.com/latest/a64", "26122712", "arm64"),
             ],
-            "- Beta note.",
-            msc.make_sort_key("6.72.4-BETA", "beta", "26122510"),
+            "- Stable note.",
+            ((6, 72, 4), 26122710),
         )
-        self.assertEqual(rel.public_version, "6.72.4")
         self.assertEqual(
             pipeline_main._expected_site_asset_names(rel),
             {
-                "MiXplorer_v6.72.4_B26122510-universal.apk",
-                "MiXplorer_v6.72.4_B26122512-arm64.apk",
+                "MiXplorer_v6.72.4_B26122710-universal.apk",
+                "MiXplorer_v6.72.4_B26122712-arm64.apk",
             },
         )
 
-    def test_filter_superseded_site_releases(self):
-        beta_6723 = msc.SiteRelease("beta", "6.72.3-BETA", "26122010", [], None, msc.make_sort_key("6.72.3-BETA", "beta", "26122010"))
-        stable_6723 = msc.SiteRelease("stable", "6.72.3", "26122110", [], None, msc.make_sort_key("6.72.3", "stable", "26122110"))
-        beta_6724 = msc.SiteRelease("beta", "6.72.4-BETA", "26122510", [], None, msc.make_sort_key("6.72.4-BETA", "beta", "26122510"))
-
-        active, skipped = pipeline_main.filter_superseded_site_releases([beta_6723, stable_6723])
-        self.assertEqual(active, [stable_6723])
-        self.assertEqual(skipped, [beta_6723])
-
-        active2, skipped2 = pipeline_main.filter_superseded_site_releases([stable_6723, beta_6724])
-        self.assertEqual(active2, [stable_6723, beta_6724])
-        self.assertEqual(skipped2, [])
-
-    def test_process_site_release_strips_beta_from_tag_title_and_filename(self):
-        beta_rel = msc.SiteRelease(
-            "beta",
-            "6.72.4-BETA",
-            "26122510",
-            [msc.SiteAsset("MiXplorer_v6.72.4-BETA_B26122510.apk", "https://mixplorer.com/beta/u.apk", "26122510", "universal")],
-            "- New beta fix.",
-            msc.make_sort_key("6.72.4-BETA", "beta", "26122510"),
+    def test_process_site_release_creates_stable_release(self):
+        stable_rel = msc.SiteRelease(
+            "6.72.4",
+            "26122710",
+            [msc.SiteAsset("MiXplorer_v6.72.4_B26122710.apk", "https://mixplorer.com/latest/u", "26122710", "universal")],
+            "- Stable fix.",
+            ((6, 72, 4), 26122710),
         )
         site_client = MagicMock()
         def fake_dl(asset, dest):
@@ -474,13 +351,13 @@ class TestBetaStrippingAndReplacement(unittest.TestCase):
             with patch.object(
                 pipeline_main,
                 "extract_apk_info",
-                return_value=APKInfo("6.72.4-BETA", "26122510", "com.mixplorer.beta", "universal"),
+                return_value=APKInfo("6.72.4", "26122710", "com.mixplorer", "universal"),
             ):
                 ok, info = pipeline_main.process_site_release(
                     site_client=site_client,
                     rm=rm,
                     notifier=notifier,
-                    site_release=beta_rel,
+                    site_release=stable_rel,
                     make_latest="true",
                     descriptions={"MiXplorer": {"display_name": "MiXplorer", "icon": "📁"}},
                     manual_overrides={},
@@ -489,56 +366,22 @@ class TestBetaStrippingAndReplacement(unittest.TestCase):
 
         self.assertTrue(ok)
         self.assertEqual(info["release_tag"], "MiXplorer_v6.72.4")
-        self.assertEqual(info["assets"], ["MiXplorer_v6.72.4_B26122510-universal.apk"])
+        self.assertEqual(info["assets"], ["MiXplorer_v6.72.4_B26122710-universal.apk"])
         tag, title, body = rm.create_release.call_args.args
         self.assertEqual(tag, "MiXplorer_v6.72.4")
         self.assertEqual(title, "MiXplorer v6.72.4")
-        self.assertNotIn("BETA", tag)
-        self.assertNotIn("BETA", title)
-        self.assertIn("- New beta fix.", body)
+        self.assertIn("- Stable fix.", body)
+        self.assertNotIn("BETA", body)
         uploaded_path = rm.upload_asset.call_args.args[1]
-        self.assertEqual(uploaded_path.name, "MiXplorer_v6.72.4_B26122510-universal.apk")
+        self.assertEqual(uploaded_path.name, "MiXplorer_v6.72.4_B26122710-universal.apk")
 
-    def test_beta_skips_when_existing_release_has_newer_build(self):
-        beta_rel = msc.SiteRelease(
-            "beta",
-            "6.72.3-BETA",
-            "26122010",
-            [msc.SiteAsset("MiXplorer_v6.72.3-BETA_B26122010.apk", "https://mixplorer.com/beta/u.apk", "26122010", "universal")],
-            "- Old beta.",
-            msc.make_sort_key("6.72.3-BETA", "beta", "26122010"),
-        )
-        site_client = MagicMock()
-        rm = MagicMock()
-        rm.get_release_by_tag.return_value = {"id": 10, "body": ""}
-        rm.get_release_asset_details.return_value = [
-            {"id": 101, "name": "MiXplorer_v6.72.3_B26122110-universal.apk"},
-        ]
-
-        with tempfile.TemporaryDirectory() as tmp:
-            ok, info = pipeline_main.process_site_release(
-                site_client=site_client,
-                rm=rm,
-                notifier=MagicMock(),
-                site_release=beta_rel,
-                make_latest="false",
-                descriptions={},
-                manual_overrides={},
-                work_dir=Path(tmp),
-            )
-        self.assertTrue(ok)
-        self.assertIsNone(info)
-        site_client.download_asset.assert_not_called()
-        rm.upload_asset.assert_not_called()
-
-    def test_stable_replaces_superseded_beta_assets_after_verify(self):
+    def test_stable_replaces_superseded_assets_after_verify(self):
         stable_rel = msc.SiteRelease(
-            "stable",
             "6.72.4",
             "26122610",
             [msc.SiteAsset("MiXplorer_v6.72.4_B26122610.apk", "https://mixplorer.com/latest/u", "26122610", "universal")],
             "- Final stable fix.",
-            msc.make_sort_key("6.72.4", "stable", "26122610"),
+            ((6, 72, 4), 26122610),
         )
         site_client = MagicMock()
         def fake_dl(asset, dest):
@@ -581,12 +424,11 @@ class TestBetaStrippingAndReplacement(unittest.TestCase):
 
     def test_stable_does_not_delete_old_assets_when_verify_fails(self):
         stable_rel = msc.SiteRelease(
-            "stable",
             "6.72.4",
             "26122610",
             [msc.SiteAsset("MiXplorer_v6.72.4_B26122610.apk", "https://mixplorer.com/latest/u", "26122610", "universal")],
             "- Final stable fix.",
-            msc.make_sort_key("6.72.4", "stable", "26122610"),
+            ((6, 72, 4), 26122610),
         )
         site_client = MagicMock()
         site_client.download_asset.side_effect = lambda a, d: (d.write_bytes(_make_valid_zip_bytes()), None)[1] or (True, None)

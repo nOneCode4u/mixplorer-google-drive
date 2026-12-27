@@ -1,6 +1,6 @@
 # 📁 MiXplorer · Official Website & Google Drive Mirror
 
-> Automated daily mirror of **[MiXplorer](https://mixplorer.com/)** (stable & beta) from the developer's official website and all official add-ons by [H. Parsa](https://xdaforums.com/m/hootan-parsa.3515296/) from the developer's official Google Drive.
+> Automated daily mirror of **[MiXplorer](https://mixplorer.com/)** (Latest Stable releases only) from the developer's official website and all official add-ons by [H. Parsa](https://xdaforums.com/m/hootan-parsa.3515296/) from the developer's official Google Drive.
 
 [![Daily Update](https://img.shields.io/github/actions/workflow/status/nOneCode4u/mixplorer-google-drive/daily_update.yml?style=for-the-badge&label=Daily%20Update&logo=githubactions&logoColor=white)](https://github.com/nOneCode4u/mixplorer-google-drive/actions) [![Latest Release](https://img.shields.io/github/v/release/nOneCode4u/mixplorer-google-drive?style=for-the-badge&logo=github&color=0969da&label=Latest)](https://github.com/nOneCode4u/mixplorer-google-drive/releases/latest) [![Total Downloads](https://img.shields.io/github/downloads/nOneCode4u/mixplorer-google-drive/total?style=for-the-badge&logo=android&logoColor=white&color=3DDC84)](https://github.com/nOneCode4u/mixplorer-google-drive/releases) [![License](https://img.shields.io/badge/License-Unlicense-blue?style=for-the-badge)](LICENSE) [![Support Me](https://img.shields.io/badge/Support%20Me-Ko--fi-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/none123)
 
@@ -78,7 +78,7 @@ MiXplorer is distributed via the [official MiXplorer website](https://mixplorer.
 - **Missing Single Index**: No unified hub exists displaying all add-ons and architecture variants side-by-side.
 - **Obtainium Support**: Package managers like Obtainium cannot track raw XDA forum posts or dynamic website downloads natively.
 
-This repository automates the entire process: a GitHub Action runs daily to check `mixplorer.com` for MiXplorer (stable & beta, all architectures) and the developer's Google Drive for the official add-ons, downloads new APK releases, extracts version metadata, and publishes structured GitHub Releases automatically.
+This repository automates the entire process: a GitHub Action runs daily to check `mixplorer.com` for the **Latest Stable** MiXplorer release (all architectures; beta releases are skipped) and the developer's Google Drive for the official add-ons, downloads new APK releases, extracts version metadata, and publishes structured GitHub Releases automatically.
 
 ---
 

@@ -1,13 +1,14 @@
 """
 Official MiXplorer website client (https://mixplorer.com/#download).
 
+Only the "Latest Stable" release card is mirrored. The separate
+"MiXplorer Beta Releases" section (/beta/) is intentionally skipped.
+
 The homepage HTML contains empty placeholders populated client-side by
 /js/main.js from:
   • Stable metadata & changelog : https://mixplorer.com/latest/index.json
   • Stable APK downloads        : https://mixplorer.com/latest/download.php?n=<file>&h=<crc32hex>
     (direct /latest/<file>.apk silently redirects to index.json with HTTP 200!)
-  • Beta APK listing (PHP HTML) : https://mixplorer.com/beta/
-  • Beta changelog              : https://mixplorer.com/beta/Changelog.txt
 """
 from __future__ import annotations
 
@@ -17,13 +18,11 @@ import time
 import urllib.parse
 import zipfile
 import zlib
-from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
 import requests
-from bs4 import BeautifulSoup
 
 from logger import get_logger
 
@@ -32,8 +31,6 @@ log = get_logger(__name__)
 BASE_URL = "https://mixplorer.com"
 LATEST_INDEX_URL = f"{BASE_URL}/latest/index.json"
 LATEST_DOWNLOAD_URL = f"{BASE_URL}/latest/download.php"
-BETA_INDEX_URL = f"{BASE_URL}/beta/"
-BETA_CHANGELOG_URL = f"{BASE_URL}/beta/Changelog.txt"
 
 _MAX_RETRIES = 3
 _RETRY_DELAYS = (30, 60, 120)
@@ -42,39 +39,40 @@ _DOWNLOAD_TIMEOUT = 180
 
 _ZIP_MAGIC = b"PK\x03\x04"
 
-# Matches e.g. MiXplorer_v6.72.3_B26122110.apk
+# Matches e.g. MiXplorer_v6.72.4_B26122710.apk
 _STABLE_FILENAME_RE = re.compile(
     r"^MiXplorer_v([0-9][0-9A-Za-z.\-]*)_B([0-9]+)\.apk$",
     re.IGNORECASE,
 )
 
-# Matches version + build in beta/stable filenames, e.g. v6.72.3-BETA_B26122012-arm64.apk
+# Matches version + build in filenames, e.g. v6.72.4_B26122712-arm64.apk
 _VERSION_BUILD_RE = re.compile(
     r"_v([0-9][0-9A-Za-z.\-]*)_B([0-9]+)(?:-[A-Za-z0-9_]+)?\.apk$",
     re.IGNORECASE,
 )
 
-# Matches changelog headers like "B26122110-v6.72.3:", "v6.72.3:", "6.72.3-BETA:"
+# Matches changelog headers like "B26122710-v6.72.4:"
 _CHANGELOG_HEADER_RE = re.compile(
     r"^(?:B\d+-)?v?([0-9][0-9A-Za-z.\-]*):\s*$",
     re.IGNORECASE,
 )
 
-# Strips trailing pre-release channel suffixes when matching beta changelogs
+# Strips trailing pre-release channel suffixes (e.g. '-BETA') defensively
 _CHANNEL_SUFFIX_RE = re.compile(r"-(?:BETA|ALPHA|RC\d*)$", re.IGNORECASE)
-_BETA_SUFFIX_RE = re.compile(r"-BETA$", re.IGNORECASE)
 
 _LEADING_BULLET_RE = re.compile(r"^[•\-\*·▪▸➤→\u2022]\s*")
 
 
-def strip_beta_suffix(version_name: str) -> str:
-    """Remove a trailing '-BETA' suffix (case-insensitive) for public release tags/titles/filenames."""
-    return _BETA_SUFFIX_RE.sub("", version_name.strip())
-
-
-def base_version_tuple(version_name: str) -> tuple[int, ...]:
-    """Return numeric version tuple ignoring trailing channel suffixes (e.g. '-BETA')."""
-    return _numeric_version_tuple(version_name)
+def _numeric_version_tuple(version_name: str) -> tuple[int, ...]:
+    base = _CHANNEL_SUFFIX_RE.sub("", version_name.strip())
+    parts: list[int] = []
+    for token in re.split(r"[^0-9]+", base):
+        if token:
+            parts.append(int(token))
+    if not parts:
+        log.warning(f"Could not parse numeric version from {version_name!r} — sorting as (0,)")
+        return (0,)
+    return tuple(parts)
 
 
 class MixplorerSiteError(RuntimeError):
@@ -97,17 +95,11 @@ class SiteAsset:
 
 @dataclass(frozen=True)
 class SiteRelease:
-    channel: str  # "stable" | "beta"
     version: str
     build: Optional[str]
     assets: list[SiteAsset]
     changelog: Optional[str]
-    sort_key: tuple[tuple[int, ...], int, int]
-
-    @property
-    def public_version(self) -> str:
-        """Version string used in GitHub release tag, title, and uploaded APK filenames."""
-        return strip_beta_suffix(self.version)
+    sort_key: tuple[tuple[int, ...], int]
 
 
 def compute_crc32_hex(filename: str) -> str:
@@ -168,16 +160,8 @@ def _numeric_version_tuple(version_name: str) -> tuple[int, ...]:
     return tuple(parts)
 
 
-def make_sort_key(version_name: str, channel: str, build: Optional[str]) -> tuple[tuple[int, ...], int, int]:
-    """
-    Sort oldest-first: (numeric_version, is_stable, universal_build).
-
-    Examples:
-      6.72.3-BETA (build 26122010) -> ((6, 72, 3), 0, 26122010)
-      6.72.3      (build 26122110) -> ((6, 72, 3), 1, 26122110)
-      6.72.4-BETA (build 26122510) -> ((6, 72, 4), 0, 26122510)
-    """
-    is_stable = 1 if channel == "stable" else 0
+def make_sort_key(version_name: str, build: Optional[str]) -> tuple[tuple[int, ...], int]:
+    """Sort oldest-first: (numeric_version, build)."""
     if build is None:
         build_int = 0
     else:
@@ -186,12 +170,13 @@ def make_sort_key(version_name: str, channel: str, build: Optional[str]) -> tupl
         except ValueError:
             log.warning(f"Could not parse numeric build from {build!r} ({version_name}) — sorting as 0")
             build_int = 0
-    return (_numeric_version_tuple(version_name), is_stable, build_int)
+    return (_numeric_version_tuple(version_name), build_int)
 
 
-def _extract_changelog_section(lines: list[str], match_mode: str, target_exact: str, target_base: str) -> Optional[str]:
+def _extract_changelog_section(lines: list[str], target_version: str) -> Optional[str]:
     collecting = False
     bullets: list[str] = []
+    target = target_version.strip().lower().lstrip("v")
 
     for raw_line in lines:
         line = raw_line.strip()
@@ -203,12 +188,7 @@ def _extract_changelog_section(lines: list[str], match_mode: str, target_exact: 
             if collecting:
                 break
             hdr_ver = header_match.group(1).strip().lower()
-            hdr_base = _CHANNEL_SUFFIX_RE.sub("", hdr_ver)
-            if match_mode == "exact":
-                matched = hdr_ver == target_exact
-            else:
-                matched = hdr_ver == target_base or hdr_base == target_base
-            if matched:
+            if hdr_ver == target:
                 collecting = True
             continue
 
@@ -223,24 +203,12 @@ def _extract_changelog_section(lines: list[str], match_mode: str, target_exact: 
 def parse_version_changelog(lines: list[str], version_name: str) -> Optional[str]:
     """
     Extract ONLY the bullet items belonging to *version_name*.
-
-    Two-pass matching prefers an exact version header (e.g. '6.72.3-BETA:')
-    before falling back to a channel-stripped base version header (e.g.
-    'v6.72.3:' in /beta/Changelog.txt for '6.72.3-BETA'). Stops immediately
-    at the next version header so history from other versions is never included.
+    Stops immediately at the next version header so history from other versions
+    is never included.
     """
     if not lines or not version_name:
         return None
-
-    target_exact = version_name.strip().lower().lstrip("v")
-    target_base = _CHANNEL_SUFFIX_RE.sub("", target_exact)
-
-    exact = _extract_changelog_section(lines, "exact", target_exact, target_base)
-    if exact:
-        return exact
-    if target_base != target_exact:
-        return _extract_changelog_section(lines, "base", target_exact, target_base)
-    return None
+    return _extract_changelog_section(lines, version_name)
 
 
 def _require_non_empty_str(value: object, field_name: str) -> str:
@@ -257,6 +225,13 @@ def resolve_stable_release(index_data: dict) -> SiteRelease:
 
     version = _require_non_empty_str(mix.get("version"), "version")
     primary_filename = _require_non_empty_str(mix.get("filename"), "filename")
+
+    # Guard: never mirror a beta-labeled primary filename even if index.json changes
+    if "beta" in primary_filename.lower() or "beta" in version.lower():
+        raise MixplorerSiteError(
+            f"/latest/index.json contains a beta version ({version!r} / {primary_filename!r}) — refusing to mirror outside Latest Stable."
+        )
+
     raw_build = mix.get("build")
 
     raw_filenames = mix.get("filenames")
@@ -356,124 +331,11 @@ def resolve_stable_release(index_data: dict) -> SiteRelease:
         build_str = _parse_build_from_filename(primary_filename)
 
     return SiteRelease(
-        channel="stable",
         version=version,
         build=build_str,
         assets=assets,
         changelog=changelog,
-        sort_key=make_sort_key(version, "stable", build_str),
-    )
-
-
-def parse_beta_html(
-    html: str,
-    changelog_txt: Optional[str] = None,
-    page_url: str = BETA_INDEX_URL,
-) -> Optional[SiteRelease]:
-    """
-    Parse server-rendered /beta/ HTML (and optional /beta/Changelog.txt)
-    into a SiteRelease.
-
-    Returns None ONLY when the expected container is present and legitimately
-    has zero APK links (no active beta). Raises MixplorerSiteError when the
-    container is missing (DOM change/challenge page) or APK filenames cannot
-    be parsed.
-    """
-    soup = BeautifulSoup(html, "html.parser")
-    downloads_container = soup.select_one(".download-buttons-group.beta-downloads") or soup.select_one(
-        ".release-card.beta-card"
-    )
-    if downloads_container is None:
-        raise MixplorerSiteError(
-            "Beta page missing expected container (.download-buttons-group.beta-downloads / .release-card.beta-card)"
-        )
-
-    discovered: list[tuple[str, str, Optional[str], Optional[str]]] = []
-    seen_filenames: set[str] = set()
-
-    for link in downloads_container.find_all("a", href=True):
-        href = link["href"].strip()
-        if not href:
-            continue
-        parsed = urllib.parse.urlparse(href)
-        path_name = Path(urllib.parse.unquote(parsed.path)).name
-        if not path_name.lower().endswith(".apk"):
-            continue
-        if path_name in seen_filenames:
-            continue
-        seen_filenames.add(path_name)
-        full_url = urllib.parse.urljoin(page_url, href)
-        discovered.append(
-            (
-                path_name,
-                full_url,
-                _parse_version_from_filename(path_name),
-                _parse_build_from_filename(path_name),
-            )
-        )
-
-    if not discovered:
-        log.info("No active beta APK links found on /beta/ — skipping beta.")
-        return None
-
-    versions = [v for _, _, v, _ in discovered if v]
-    if not versions:
-        raise MixplorerSiteError(
-            f"Could not parse version from any beta APK filename: {[d[0] for d in discovered]}"
-        )
-
-    version_counts = Counter(versions)
-    primary_version, _ = version_counts.most_common(1)[0]
-    if len(version_counts) > 1:
-        log.warning(
-            f"Mixed beta versions on /beta/: {dict(version_counts)}. Using majority: {primary_version}"
-        )
-        discovered = [d for d in discovered if d[2] == primary_version]
-
-    assets: list[SiteAsset] = []
-    universal_build: Optional[str] = None
-    for fname, full_url, _, build in discovered:
-        arch = infer_arch_from_filename(fname)
-        if arch == "universal" and build is not None:
-            universal_build = build
-        assets.append(
-            SiteAsset(
-                filename=fname,
-                url=full_url,
-                build=build,
-                arch=arch,
-            )
-        )
-
-    if universal_build is None:
-        builds = [int(a.build) for a in assets if a.build and a.build.isdigit()]
-        universal_build = str(min(builds)) if builds else None
-
-    changelog: Optional[str] = None
-    if changelog_txt:
-        changelog = parse_version_changelog(changelog_txt.splitlines(), primary_version)
-        if not changelog:
-            log.warning(
-                f"/beta/Changelog.txt did not match v{primary_version} — falling back to /beta/ HTML changelog box."
-            )
-
-    if not changelog:
-        changelog_box = soup.select_one(".release-card.beta-card .changelog-box") or soup.select_one(
-            ".changelog-box"
-        )
-        if changelog_box is not None:
-            li_lines = [li.get_text(" ", strip=True) for li in changelog_box.find_all("li")]
-            changelog = parse_version_changelog(li_lines, primary_version)
-        if not changelog:
-            log.warning(f"No beta changelog matched v{primary_version} in Changelog.txt or HTML.")
-
-    return SiteRelease(
-        channel="beta",
-        version=primary_version,
-        build=universal_build,
-        assets=assets,
-        changelog=changelog,
-        sort_key=make_sort_key(primary_version, "beta", universal_build),
+        sort_key=make_sort_key(version, build_str),
     )
 
 
@@ -539,30 +401,10 @@ class MixplorerSiteClient:
             raise MixplorerSiteError(f"Invalid JSON from {LATEST_INDEX_URL}: {exc}") from exc
         return resolve_stable_release(data)
 
-    def fetch_beta_release(self) -> Optional[SiteRelease]:
-        ts = int(time.time())
-        html_resp = self._get(f"{BETA_INDEX_URL}?_t={ts}", allow_404=False)
-        assert html_resp is not None
-
-        changelog_txt: Optional[str] = None
-        try:
-            cl_resp = self._get(f"{BETA_CHANGELOG_URL}?_t={ts}", allow_404=True)
-            if cl_resp is None:
-                log.warning(f"{BETA_CHANGELOG_URL} returned 404 — falling back to /beta/ HTML changelog box.")
-            else:
-                # text/plain may omit charset; requests defaults to ISO-8859-1,
-                # which mojibakes UTF-8 bullet bytes (e.g. "•" -> "â€¢").
-                changelog_txt = cl_resp.content.decode("utf-8", errors="replace")
-        except MixplorerSiteError as exc:
-            log.warning(f"Could not fetch beta changelog ({exc}) — falling back to /beta/ HTML.")
-
-        html_text = html_resp.content.decode("utf-8", errors="replace")
-        return parse_beta_html(html_text, changelog_txt=changelog_txt, page_url=BETA_INDEX_URL)
-
     def fetch_releases_independent(self) -> tuple[list[SiteRelease], dict[str, str]]:
         """
-        Fetch stable and beta releases independently so an outage or breakage
-        on /beta/ never discards a valid stable release (and vice versa).
+        Fetch only the Latest Stable release from mixplorer.com.
+        Beta releases ("MiXplorer Beta Releases" at /beta/) are intentionally skipped.
 
         Returns (releases_sorted_oldest_first, channel_errors).
         """
@@ -574,14 +416,6 @@ class MixplorerSiteClient:
         except MixplorerSiteError as exc:
             log.error(f"Failed to fetch stable release from mixplorer.com: {exc}")
             errors["stable"] = str(exc)
-
-        try:
-            beta = self.fetch_beta_release()
-            if beta is not None:
-                releases.append(beta)
-        except MixplorerSiteError as exc:
-            log.error(f"Failed to fetch beta release from mixplorer.com: {exc}")
-            errors["beta"] = str(exc)
 
         releases.sort(key=lambda r: r.sort_key)
         return releases, errors

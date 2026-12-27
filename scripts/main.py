@@ -24,8 +24,6 @@ from mixplorer_site_client import (
     MixplorerSiteClient,
     MixplorerSiteError,
     SiteRelease,
-    base_version_tuple,
-    strip_beta_suffix,
 )
 from apk_extractor import extract_apk_info, APKInfo
 from apk_renamer import (
@@ -451,58 +449,18 @@ def _publish_apk_release(
     }
 
 
-_BUILD_NUM_RE = re.compile(r"_B(\d+)(?:-[A-Za-z0-9_]+)?\.apk$", re.IGNORECASE)
-
-
-def _max_build_from_names(names) -> Optional[int]:
-    builds = []
-    for name in names:
-        m = _BUILD_NUM_RE.search(name)
-        if m:
-            builds.append(int(m.group(1)))
-    return max(builds) if builds else None
-
-
-def filter_superseded_site_releases(
-    site_releases: list[SiteRelease],
-) -> tuple[list[SiteRelease], list[SiteRelease]]:
-    """
-    Skip beta releases whose base version is equal to or older than an available
-    stable release (both share the same tag/title/filename once '-BETA' is stripped).
-    Returns (active_releases, skipped_betas).
-    """
-    stable_bases = [
-        base_version_tuple(r.version)
-        for r in site_releases
-        if r.channel == "stable"
-    ]
-    if not stable_bases:
-        return list(site_releases), []
-
-    max_stable_base = max(stable_bases)
-    active: list[SiteRelease] = []
-    skipped: list[SiteRelease] = []
-    for rel in site_releases:
-        if rel.channel == "beta" and base_version_tuple(rel.version) <= max_stable_base:
-            skipped.append(rel)
-        else:
-            active.append(rel)
-    return active, skipped
-
-
 def _expected_site_asset_names(release: SiteRelease) -> Optional[set[str]]:
     """
-    Predict standardized filenames (without '-BETA') for fast-skip.
+    Predict standardized filenames for fast-skip.
     Returns None if any asset lacks a parsed build number so fast-skip is
     bypassed (avoiding silently skipping unparsed assets).
     """
-    public_version = release.public_version
     names: set[str] = set()
     for asset in release.assets:
         if not asset.build:
             return None
         suffix = "" if asset.arch == "java" else f"-{asset.arch}"
-        names.add(f"MiXplorer_v{public_version}_B{asset.build}{suffix}.apk")
+        names.add(f"MiXplorer_v{release.version}_B{asset.build}{suffix}.apk")
     return names if names else None
 
 
@@ -518,9 +476,8 @@ def process_site_release(
     work_dir: Path,
 ) -> tuple[bool, Optional[dict]]:
     app_name   = "MiXplorer"
-    channel    = site_release.channel
-    label      = f"{app_name} ({channel})"
-    public_ver = site_release.public_version
+    label      = app_name
+    public_ver = site_release.version
     tag        = f"{app_name}_v{public_ver}"
 
     log.info("─" * 50)
@@ -532,8 +489,7 @@ def process_site_release(
         msg = f"No APK assets listed for {label} v{site_release.version}"
         log.error(msg)
         notifier.critical_error(label, msg)
-        if channel == "stable":
-            write_state("Error", "Empty website release", msg)
+        write_state("Error", "Empty website release", msg)
         return False, None
 
     log.info(f"Found {len(site_release.assets)} APK(s): {[a.filename for a in site_release.assets]}")
@@ -547,33 +503,20 @@ def process_site_release(
         existing_details = rm.get_release_asset_details(existing["id"])
         existing_assets  = {a["name"] for a in existing_details}
 
-        # Guard against beta overwriting an already-published newer stable build
-        # (e.g., if /latest/index.json failed to fetch during this run).
-        if channel == "beta":
-            existing_max = _max_build_from_names(existing_assets)
-            beta_max     = _max_build_from_names(a.filename for a in site_release.assets)
-            if existing_max is not None and beta_max is not None and existing_max > beta_max:
-                log.info(
-                    f"  Skipping {label} v{site_release.version} — existing {tag} already has "
-                    f"newer build B{existing_max} > B{beta_max}."
-                )
-                return True, None
-
         if expected_fast:
             missing_fast = expected_fast - existing_assets
             if not missing_fast:
-                superseded_fast = (
-                    [a for a in existing_details if a.get("name") not in expected_fast and a.get("id") is not None]
-                    if channel == "stable"
-                    else []
-                )
+                superseded_fast = [
+                    a for a in existing_details
+                    if a.get("name") not in expected_fast and a.get("id") is not None
+                ]
                 current_body = existing.get("body") or ""
                 if _body_is_valid(current_body) and not superseded_fast:
                     log.info(f"  {tag} fully released — skipping download.")
                     return True, None
 
                 changelog = site_release.changelog
-                if not changelog and channel == "stable":
+                if not changelog:
                     log.info(f"  {tag}: falling back to XDA/APKMirror changelog fetcher.")
                     changelog = fetch_changelog(None, public_ver, app_name=app_name)
                 release_body = build_release_body(
@@ -584,7 +527,7 @@ def process_site_release(
                     source_footer=WEBSITE_FOOTER,
                 )
                 if superseded_fast:
-                    log.info(f"  {tag}: stable assets complete; removing {len(superseded_fast)} superseded asset(s).")
+                    log.info(f"  {tag}: assets complete; removing {len(superseded_fast)} superseded asset(s).")
                     rm.update_release(existing["id"], body=release_body, make_latest=make_latest)
                     delete_errors: list[str] = []
                     for asset in superseded_fast:
@@ -609,7 +552,7 @@ def process_site_release(
                 log.info(f"  {tag}: body restored")
                 return True, {"version_name": public_ver, "body_updated": True}
 
-    app_dir = work_dir / f"{app_name}_{channel}"
+    app_dir = work_dir / app_name
     app_dir.mkdir(parents=True, exist_ok=True)
 
     downloaded:       list[tuple[Path, str]] = []
@@ -628,16 +571,14 @@ def process_site_release(
                 failure_reasons[asset.filename] = err_reason
 
     if failed_downloads:
-        should_pause = channel == "stable"
         notifier.download_failure(
             failed_downloads,
             label,
             source="mixplorer.com",
             reasons=failure_reasons,
-            paused=should_pause,
+            paused=True,
         )
-        if should_pause:
-            write_state("Paused", "Download failure", f"{label}: {failed_downloads}")
+        write_state("Paused", "Download failure", f"{label}: {failed_downloads}")
         return False, None
 
     apk_infos, failed_extractions = _extract_apks(downloaded, app_name, manual_overrides)
@@ -649,33 +590,15 @@ def process_site_release(
             ]
         )
         notifier.extraction_failure(failed_extractions, label)
-        if channel == "stable":
-            write_state("Paused", "Extraction failure", f"{label}: {failed_extractions}")
+        write_state("Paused", "Extraction failure", f"{label}: {failed_extractions}")
         return False, None
 
     if not apk_infos:
         msg = f"No APKInfo produced for {label} v{site_release.version}"
         log.error(msg)
         notifier.critical_error(label, msg)
-        if channel == "stable":
-            write_state("Error", "No APKInfo produced", msg)
+        write_state("Error", "No APKInfo produced", msg)
         return False, None
-
-    # Strip '-BETA' from released tag, title, and APK filenames (per user requirement)
-    normalized_infos: list[tuple[Path, APKInfo]] = []
-    for path, info in apk_infos:
-        clean_vn = strip_beta_suffix(info.version_name)
-        if clean_vn != info.version_name:
-            info = APKInfo(
-                version_name   = clean_vn,
-                version_code   = info.version_code,
-                package_name   = info.package_name,
-                arch           = info.arch,
-                source_methods = info.source_methods,
-                confidence     = info.confidence,
-            )
-        normalized_infos.append((path, info))
-    apk_infos = normalized_infos
 
     version_counts     = Counter(i.version_name for _, i in apk_infos)
     primary_version, _ = version_counts.most_common(1)[0]
@@ -693,28 +616,15 @@ def process_site_release(
         existing_details = rm.get_release_asset_details(existing["id"])
         existing_assets  = {a["name"] for a in existing_details}
 
-        if channel == "beta":
-            existing_max = _max_build_from_names(existing_assets)
-            beta_max     = _max_build_from_names(
-                f"MiXplorer_v{version_name}_B{i.version_code}.apk" for _, i in apk_infos
-            )
-            if existing_max is not None and beta_max is not None and existing_max > beta_max:
-                log.info(
-                    f"  Skipping {label} v{site_release.version} — existing {tag} already has "
-                    f"newer build B{existing_max} > B{beta_max}."
-                )
-                return True, None
-
         renamed_preview = finalize_filenames(app_name, apk_infos)
         expected_names  = {new_name for _, new_name in renamed_preview}
         missing         = expected_names - existing_assets
 
         if not missing:
-            superseded = (
-                [a for a in existing_details if a.get("name") not in expected_names and a.get("id") is not None]
-                if channel == "stable"
-                else []
-            )
+            superseded = [
+                a for a in existing_details
+                if a.get("name") not in expected_names and a.get("id") is not None
+            ]
             current_body = existing.get("body") or ""
             if _body_is_valid(current_body) and not superseded:
                 log.info(f"  {tag} fully released — nothing to do.")
@@ -722,21 +632,9 @@ def process_site_release(
             log.info(f"  {tag}: assets complete but body/assets need refresh — will update")
 
     changelog = site_release.changelog
-    if not changelog and channel == "stable":
+    if not changelog:
         log.info(f"  {tag}: falling back to XDA/APKMirror changelog fetcher.")
         changelog = fetch_changelog(None, version_name, app_name=app_name)
-
-    if existing and not missing and channel != "stable":
-        release_body = build_release_body(
-            app_name,
-            version_name,
-            descriptions,
-            changelog,
-            source_footer=WEBSITE_FOOTER,
-        )
-        rm.update_release_body(existing["id"], release_body)
-        log.info(f"  {tag}: body restored")
-        return True, {"version_name": version_name, "body_updated": True}
 
     return _publish_apk_release(
         rm=rm,
@@ -752,7 +650,7 @@ def process_site_release(
         source_footer=WEBSITE_FOOTER,
         make_latest=make_latest,
         existing_asset_details=existing_details,
-        replace_superseded=(channel == "stable"),
+        replace_superseded=True,
     )
 
 
@@ -904,32 +802,21 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="apk_update_") as tmp:
         work_dir = Path(tmp)
 
-        # ── 1. Official website (mixplorer.com): MiXplorer stable & beta ──────
+        # ── 1. Official website (mixplorer.com): Latest Stable only (skip beta) ──
         site_releases, site_errors = site_client.fetch_releases_independent()
         for err_channel, err_msg in site_errors.items():
             res_key = f"MiXplorer ({err_channel})"
             log.error(f"Cannot fetch {res_key} from mixplorer.com: {err_msg}")
-            if err_channel == "stable":
-                write_state("Error", f"mixplorer.com {err_channel} fetch failure", err_msg)
+            write_state("Error", f"mixplorer.com {err_channel} fetch failure", err_msg)
             notifier.critical_error(f"Fetching {res_key}", err_msg)
             results[res_key] = "api_error"
             overall_success = False
 
-        site_releases, skipped_betas = filter_superseded_site_releases(site_releases)
-        for skipped in skipped_betas:
-            log.info(
-                f"○ Skipping MiXplorer ({skipped.channel}) v{skipped.version} — "
-                f"superseded by stable release sharing v{skipped.public_version}."
-            )
-            results[f"MiXplorer ({skipped.channel})"] = "no_update"
-
         if site_releases:
-            # All site releases (including beta) are normal GitHub releases
-            # (prerelease=False) with '-BETA' stripped from tags, titles, and APK names.
-            # Only the highest-sorted release sets make_latest="true".
+            # Only the Latest Stable release is mirrored; beta releases are skipped.
             latest_sort_key = max(r.sort_key for r in site_releases)
             for site_rel in site_releases:
-                res_key = f"MiXplorer ({site_rel.channel})"
+                res_key = "MiXplorer"
                 make_latest = "true" if site_rel.sort_key == latest_sort_key else "false"
                 try:
                     ok, release_info = process_site_release(
@@ -944,16 +831,14 @@ def main() -> None:
                     )
                 except (MixplorerSiteError, GitHubError) as exc:
                     log.error(f"API error for {res_key}: {exc}")
-                    if site_rel.channel == "stable":
-                        write_state("Error", f"API error in {res_key}", str(exc))
+                    write_state("Error", f"API error in {res_key}", str(exc))
                     notifier.critical_error(res_key, traceback.format_exc())
                     results[res_key] = "api_error"
                     overall_success  = False
                     continue
                 except Exception as exc:
                     log.exception(f"Unexpected error for {res_key}: {exc}")
-                    if site_rel.channel == "stable":
-                        write_state("Error", f"Unexpected error in {res_key}", str(exc))
+                    write_state("Error", f"Unexpected error in {res_key}", str(exc))
                     notifier.critical_error(res_key, traceback.format_exc())
                     results[res_key] = "exception"
                     overall_success  = False
