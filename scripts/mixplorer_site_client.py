@@ -104,15 +104,17 @@ class SiteRelease:
 
 def compute_crc32_hex(filename: str) -> str:
     """
-    Compute the lowercase, unpadded CRC32b hex hash expected by
+    Compute the lowercase, zero-padded 8-char CRC32b hex hash expected by
     /latest/download.php?n=<file>&h=<hash>.
 
-    Matches mixplorer.com/js/main.js:
-      crcHex = (crc32(filename + ".MiXplorer") >>> 0).toString(16)
+    Note: mixplorer.com/js/main.js uses unpadded .toString(16), which breaks
+    when the CRC32b has leading zero nibbles (e.g. 0x02d0b57e for
+    MiXplorer_v6.72.5_B26123021-arm.apk) and download.php returns 404.
+    Zero-padding to 8 hex chars works for all files.
     """
     payload = f"{filename}.MiXplorer".encode("utf-8")
     crc_int = zlib.crc32(payload) & 0xFFFFFFFF
-    return format(crc_int, "x")
+    return format(crc_int, "08x")
 
 
 def build_stable_download_url(filename: str) -> str:

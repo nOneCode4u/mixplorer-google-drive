@@ -33,6 +33,11 @@ def _make_valid_zip_bytes(payload: bytes = b"dummy-apk-payload") -> bytes:
 class TestCRC32AndUrls(unittest.TestCase):
     def test_verified_live_crc32_vectors(self):
         cases = {
+            "MiXplorer_v6.72.5_B26123020.apk": "f206ca02",
+            "MiXplorer_v6.72.5_B26123021-arm.apk": "02d0b57e",
+            "MiXplorer_v6.72.5_B26123022-arm64.apk": "347308ff",
+            "MiXplorer_v6.72.5_B26123023-x86.apk": "8a23a035",
+            "MiXplorer_v6.72.5_B26123024-x64.apk": "48196c44",
             "MiXplorer_v6.72.4_B26122710.apk": "b1852454",
             "MiXplorer_v6.72.4_B26122711-arm.apk": "b0b1c308",
             "MiXplorer_v6.72.4_B26122712-arm64.apk": "f470b0e7",
@@ -45,7 +50,7 @@ class TestCRC32AndUrls(unittest.TestCase):
             with self.subTest(filename=filename):
                 self.assertEqual(msc.compute_crc32_hex(filename), expected_hex)
 
-    def test_crc32_is_unpadded_lowercase(self):
+    def test_crc32_is_zero_padded_lowercase(self):
         candidate = None
         for i in range(1000):
             name = f"test_{i}.apk"
@@ -54,15 +59,15 @@ class TestCRC32AndUrls(unittest.TestCase):
                 break
         self.assertIsNotNone(candidate)
         result = msc.compute_crc32_hex(candidate)
-        self.assertFalse(result.startswith("0"))
+        self.assertTrue(result.startswith("0"))
         self.assertEqual(result, result.lower())
-        self.assertLess(len(result), 8)
+        self.assertEqual(len(result), 8)
 
     def test_stable_download_url(self):
-        url = msc.build_stable_download_url("MiXplorer_v6.72.4_B26122710.apk")
+        url = msc.build_stable_download_url("MiXplorer_v6.72.5_B26123021-arm.apk")
         self.assertEqual(
             url,
-            "https://mixplorer.com/latest/download.php?n=MiXplorer_v6.72.4_B26122710.apk&h=b1852454",
+            "https://mixplorer.com/latest/download.php?n=MiXplorer_v6.72.5_B26123021-arm.apk&h=02d0b57e",
         )
 
 
