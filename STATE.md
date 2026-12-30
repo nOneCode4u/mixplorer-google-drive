@@ -1,12 +1,12 @@
 # Workflow State
 
-<!-- STATE: Running -->
+<!-- STATE: Paused -->
 
 | Key | Value |
 |-----|-------|
-| **Last Updated** | 2026-12-29 14:02:54 UTC |
-| **Last Status**  | Success |
-| **Details**      | Released=1  Skipped=6  Failed=0 |
+| **Last Updated** | 2026-12-30 13:14:12 UTC |
+| **Last Status**  | Download failure |
+| **Details**      | MiXplorer: ['MiXplorer_v6.72.5_B26123021-arm.apk'] |
 
 ---
 
