@@ -1,6 +1,6 @@
 # Workflow State
 
-<!-- STATE: Paused -->
+<!-- STATE: Resumed -->
 
 | Key | Value |
 |-----|-------|
